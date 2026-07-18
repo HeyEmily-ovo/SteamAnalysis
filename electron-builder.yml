@@ -1,0 +1,23 @@
+appId: com.steamanalysis.app
+productName: Steam Analysis
+directories:
+  buildResources: build
+  output: release
+files:
+  - dist-electron/**/*
+asar: true
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Steam-Analysis-${version}-Setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Steam Analysis
+  deleteAppDataOnUninstall: false

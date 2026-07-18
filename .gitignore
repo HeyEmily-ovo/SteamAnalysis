@@ -1,0 +1,50 @@
+# Agent 协作与本地说明
+AGENTS.md
+CLAUDE.md
+**/AGENTS.md
+**/CLAUDE.md
+
+# 开发规划、调研与过程文档（仅提交 README）
+*.md
+!README.md
+
+# 依赖与包管理缓存
+node_modules/
+.npm/
+
+# 构建、打包与发布产物
+dist/
+dist-*/
+out/
+release/
+build/*
+!build/icon.ico
+
+# 测试、覆盖率与浏览器自动化产物
+test-results/
+playwright-report/
+blob-report/
+coverage/
+.playwright-cli/
+
+# 缓存与中间文件
+.cache/
+.vite/
+**/__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.temp
+src/assets/app-icon-source.jpg
+
+# 本地环境与敏感配置
+.env
+.env.*
+!.env.example
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

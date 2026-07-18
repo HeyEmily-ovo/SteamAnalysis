@@ -1,0 +1,190 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ===== Figma 设计令牌：暗色/亮色主题 ===== */
+:root {
+  --color-bg: 8 17 31;
+  --color-bg-soft: 13 25 40;
+  --color-card: 16 28 45;
+  --color-card-hover: 22 37 56;
+  --color-text: 231 241 248;
+  --color-text-dim: 143 166 184;
+  --color-text-muted: 97 119 139;
+  --color-text-bright: 255 255 255;
+  --color-border: 36 56 75;
+  --color-accent: 102 192 244;
+  --color-accent-hover: 139 211 250;
+  --color-cyan: 125 226 209;
+  --color-gold: 244 198 106;
+  --color-success: 129 199 132;
+  --color-success-strong: 108 142 42;
+  --color-danger: 231 76 60;
+  --color-warning: 243 156 18;
+}
+
+/* 亮色模式：当 html 没有 dark 类时生效 */
+html:not(.dark) {
+  --color-bg: 240 243 247;
+  --color-bg-soft: 232 238 245;
+  --color-card: 255 255 255;
+  --color-card-hover: 226 233 240;
+  --color-text: 26 36 52;
+  --color-text-dim: 75 91 111;
+  --color-text-muted: 105 121 141;
+  --color-text-bright: 13 22 34;
+  --color-border: 197 208 220;
+  --color-accent: 20 123 181;
+  --color-accent-hover: 15 105 156;
+  --color-cyan: 15 118 110;
+  --color-gold: 154 103 0;
+  --color-success: 46 125 50;
+  --color-success-strong: 36 103 40;
+  --color-danger: 198 40 40;
+  --color-warning: 178 106 0;
+}
+
+/* ===== 基础样式 ===== */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: Inter, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  background-color: rgb(var(--color-bg));
+  color: rgb(var(--color-text));
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* ===== 滚动条样式 ===== */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--color-border));
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--color-text-muted));
+}
+
+/* ===== 拖拽区域 ===== */
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* ===== 文字选中 ===== */
+::selection {
+  background-color: rgb(var(--color-accent) / 0.3);
+  color: rgb(var(--color-text-bright));
+}
+
+/* ===== 骨架屏动画 ===== */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, rgb(var(--color-card)) 25%, rgb(var(--color-card-hover)) 50%, rgb(var(--color-card)) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+  border-radius: 4px;
+}
+
+/* ===== 图片加载渐变 ===== */
+.img-loading {
+  background: linear-gradient(135deg, rgb(var(--color-card)) 0%, rgb(var(--color-card-hover)) 50%, rgb(var(--color-card)) 100%);
+}
+
+/* ===== 卡片悬浮效果 ===== */
+.card-hover {
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 32px rgb(var(--color-bg) / 0.35);
+  border-color: rgb(var(--color-text-muted));
+}
+
+/* ===== 进度条动画 ===== */
+@keyframes progressPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+.progress-bar {
+  transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* 长列表仅渲染接近视口的游戏卡片，减少大型游戏库的首屏开销 */
+.game-card-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: 240px 430px;
+}
+
+/* ===== 完成勾选动画 ===== */
+@keyframes checkPop {
+  0% { transform: scale(0); }
+  50% { transform: scale(1.3); }
+  100% { transform: scale(1); }
+}
+
+.check-pop {
+  animation: checkPop 0.4s cubic-bezier(0.68, -0.55, 0.265, 1.55);
+}
+
+/* ===== 粒子效果 (完成庆祝) ===== */
+@keyframes confetti {
+  0% { transform: translateY(0) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(-100px) rotate(720deg); opacity: 0; }
+}
+
+/* ===== 减少动态效果 ===== */
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .card-hover:hover {
+    transform: none;
+  }
+}
