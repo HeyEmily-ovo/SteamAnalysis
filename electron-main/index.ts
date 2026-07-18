@@ -42,6 +42,7 @@ if (PROXY_URL) {
 }
 
 let currentProxyUrl = PROXY_URL
+const steamRequestControllers = new Map<string, AbortController>()
 
 // 日志只能保留请求用途，绝不能写入 Steam API Key 或账号标识。
 function sanitizeUrlForLog(rawUrl: string): string {
@@ -149,12 +150,21 @@ function setupIPC(): void {
   // === 核心：steam:fetch — 使用 net.fetch() 走 Chromium 网络栈 ===
   // 注意：不抛异常，错误通过返回值的 ok/status 字段表达，方便诊断
   ipcMain.handle('steam:fetch', async (_event, url: string, opts?: {
-    method?: string; timeout?: number; headers?: Record<string, string>
-  }): Promise<{ ok: boolean; status: number; statusText: string; data: unknown; _error?: string }> => {
+    method?: string; timeout?: number; headers?: Record<string, string>; requestId?: string
+  }): Promise<{
+    ok: boolean
+    status: number
+    statusText: string
+    data: unknown
+    _error?: string
+    retryAfter?: string
+    errorCode?: string
+  }> => {
     const timeoutMs = opts?.timeout || 30000
     console.log(`[FETCH] → ${sanitizeUrlForLog(url)}`)
 
     const controller = new AbortController()
+    if (opts?.requestId) steamRequestControllers.set(opts.requestId, controller)
     const timer = setTimeout(() => {
       console.log(`[FETCH] ⏰ 超时 (${timeoutMs}ms)`)
       controller.abort()
@@ -173,7 +183,13 @@ function setupIPC(): void {
       try { data = JSON.parse(text) } catch { /* 非 JSON 响应 */ }
 
       console.log(`[FETCH] ← ${resp.status} (${text.length} bytes)`)
-      return { ok: resp.ok, status: resp.status, statusText: resp.statusText, data }
+      return {
+        ok: resp.ok,
+        status: resp.status,
+        statusText: resp.statusText,
+        data,
+        retryAfter: resp.headers.get('Retry-After') || undefined
+      }
     } catch (err: any) {
       clearTimeout(timer)
       const msg = err?.message || String(err)
@@ -186,9 +202,20 @@ function setupIPC(): void {
         status: 0,
         statusText: `${name}: ${msg}`,
         data: null,
-        _error: msg
+        _error: msg,
+        errorCode: name
       }
+    } finally {
+      clearTimeout(timer)
+      if (opts?.requestId) steamRequestControllers.delete(opts.requestId)
     }
+  })
+
+  ipcMain.handle('steam:fetch:cancel', (_event, requestId: string) => {
+    const controller = steamRequestControllers.get(requestId)
+    if (!controller) return false
+    controller.abort()
+    return true
   })
 
   // === 网络诊断（供渲染进程调试用） ===

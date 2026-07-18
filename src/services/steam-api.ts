@@ -4,9 +4,8 @@
  * 架构要点：
  * - 所有请求尽量走 Electron 主进程 net.request（session.setProxy 对其生效）
  * - renderer 的 fetch() 不受 session.setProxy 影响（Chromium bug），仅作兜底
- * - 内置指数退避重试（最多 3 次）
- * - 网络连通性预检（复用同一通道）
- * - 限速控制（每分钟 ≤30 次）
+ * - 每次实际 HTTP 尝试都通过按主机隔离的调度器
+ * - 内置指数退避、Retry-After 与取消支持
  */
 import type {
   PlayerSummary,
@@ -14,36 +13,46 @@ import type {
   GameAchievementInfo
 } from '@/types'
 import { translateTag, translateTags } from '@/utils/tags-zh'
+import {
+  steamRequestScheduler,
+  type SteamRequestChannel,
+  type SteamRequestPriority
+} from './steam-request-scheduler'
 
 const STEAM_API_BASE = 'https://api.steampowered.com'
 const STEAM_STORE_API = 'https://store.steampowered.com/api'
-
-// ===== 限速控制 =====
-const RATE_LIMIT = 30
-let requestCount = 0
-let rateLimitReset = Date.now() + 60000
-
-async function waitForRateLimit(): Promise<void> {
-  while (true) {
-    const now = Date.now()
-    if (now >= rateLimitReset) {
-      requestCount = 0
-      rateLimitReset = now + 60000
-    }
-    if (requestCount < RATE_LIMIT) {
-      requestCount++
-      return
-    }
-
-    // 达到本地限额后等待下一窗口，避免批量加载时把剩余游戏直接判为失败。
-    await new Promise(resolve => setTimeout(resolve, Math.max(50, rateLimitReset - now + 50)))
-  }
-}
 
 // ===== 重试配置 =====
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY = 1000
 const FETCH_TIMEOUT = 30000
+
+export interface SteamRequestOptions {
+  signal?: AbortSignal
+  priority?: SteamRequestPriority
+  requestKey?: string
+}
+
+export interface SteamRequestMetrics {
+  webApi: { attempts: number; retries: number; rateLimited: number; failed: number }
+  storeApi: { attempts: number; retries: number; rateLimited: number; failed: number }
+}
+
+const requestMetrics: SteamRequestMetrics = {
+  webApi: { attempts: 0, retries: 0, rateLimited: 0, failed: 0 },
+  storeApi: { attempts: 0, retries: 0, rateLimited: 0, failed: 0 }
+}
+let requestSequence = 0
+
+export function getSteamRequestMetrics(): SteamRequestMetrics {
+  return structuredClone(requestMetrics)
+}
+
+export function resetSteamRequestMetrics(): void {
+  for (const channel of ['webApi', 'storeApi'] as const) {
+    requestMetrics[channel] = { attempts: 0, retries: 0, rateLimited: 0, failed: 0 }
+  }
+}
 
 // ===== 网络诊断 =====
 let networkCheckDone = false
@@ -85,25 +94,92 @@ function shouldUseElectronChannel(): boolean {
 async function requestOnce(
   url: string,
   timeout: number = FETCH_TIMEOUT,
-  headers?: Record<string, string>
-): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
+  headers?: Record<string, string>,
+  signal?: AbortSignal
+): Promise<{
+  ok: boolean
+  status: number
+  data: unknown
+  error?: string
+  retryAfter?: string
+  errorCode?: string
+}> {
+  if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError')
+
   if (shouldUseElectronChannel()) {
-    const result = await window.electronAPI!.steamFetch(url, { timeout, headers })
-    const error = result._error || (result.ok ? '' : `HTTP ${result.status}: ${result.statusText}`)
-    if (error) log(`IPC错误: ${error}`)
-    return { ok: result.ok, status: result.status, data: result.data, error }
+    const requestId = `steam-request-${Date.now()}-${++requestSequence}`
+    const cancel = (): void => { void window.electronAPI!.cancelSteamFetch(requestId) }
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      const result = await window.electronAPI!.steamFetch(url, { timeout, headers, requestId })
+      const error = result._error || (result.ok ? '' : `HTTP ${result.status}: ${result.statusText}`)
+      if (error) log(`IPC错误: ${error}`)
+      return {
+        ok: result.ok,
+        status: result.status,
+        data: result.data,
+        error,
+        retryAfter: result.retryAfter,
+        errorCode: result.errorCode
+      }
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+    }
   }
 
   // 降级：直连 fetch
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), timeout)
+  const cancel = (): void => controller.abort()
+  signal?.addEventListener('abort', cancel, { once: true })
+  const timeoutId = setTimeout(cancel, timeout)
   try {
     const resp = await fetch(url, { signal: controller.signal, headers })
     const json = await resp.json()
-    return { ok: resp.ok, status: resp.status, data: json }
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      data: json,
+      retryAfter: resp.headers.get('Retry-After') || undefined
+    }
   } finally {
     clearTimeout(timeoutId)
+    signal?.removeEventListener('abort', cancel)
   }
+}
+
+class SteamRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly retryAfter?: string) {
+    super(message)
+  }
+}
+
+function getChannel(url: string): SteamRequestChannel {
+  return new URL(url).hostname === 'store.steampowered.com' ? 'storeApi' : 'webApi'
+}
+
+function parseRetryAfter(value?: string): number {
+  if (!value) return 60000
+  const seconds = Number(value)
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000)
+  const date = Date.parse(value)
+  return Number.isNaN(date) ? 60000 : Math.max(0, date - Date.now())
+}
+
+function wait(delay: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new DOMException('请求已取消', 'AbortError'))
+  return new Promise((resolve, reject) => {
+    const finish = (): void => {
+      signal?.removeEventListener('abort', cancel)
+      resolve()
+    }
+    const timer = setTimeout(finish, delay)
+    const cancel = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      reject(new DOMException('请求已取消', 'AbortError'))
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
+  })
 }
 
 /**
@@ -113,38 +189,52 @@ async function requestOnce(
 async function steamFetch<T>(
   endpoint: string,
   params?: Record<string, string>,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  options: SteamRequestOptions = {}
 ): Promise<T> {
-  await waitForRateLimit()
-
   const searchParams = new URLSearchParams(params || {})
   const fullUrl = params && searchParams.toString()
     ? `${endpoint}?${searchParams.toString()}`
     : endpoint
 
   let lastError: Error | null = null
+  const channel = getChannel(fullUrl)
+  const metrics = requestMetrics[channel]
+  const requestKey = options.requestKey || fullUrl
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       if (attempt > 0) {
         const delay = RETRY_BASE_DELAY * Math.pow(2, attempt - 1) + Math.random() * 500
         log(`🔄 重试 ${attempt}/${MAX_RETRIES}，等待 ${Math.round(delay)}ms...`)
-        await new Promise(r => setTimeout(r, delay))
+        metrics.retries += 1
+        await wait(delay, options.signal)
       }
 
       log(`fetch: ${sanitizeUrlForLog(fullUrl)}`)
-      const { ok, status, data, error: reqError } = await requestOnce(fullUrl, FETCH_TIMEOUT, headers)
+      const result = await steamRequestScheduler.schedule({
+        channel,
+        key: requestKey,
+        priority: options.priority,
+        signal: options.signal,
+        task: () => {
+          metrics.attempts += 1
+          return requestOnce(fullUrl, FETCH_TIMEOUT, headers, options.signal)
+        }
+      })
+      const { ok, status, data, error: reqError, retryAfter } = result
       log(`响应: ${status}${reqError ? ' (' + reqError + ')' : ''}`)
 
       if (!ok) {
-        // status=0 表示网络层错误（无法建立连接）
-        if (status === 0) {
-          throw new Error(reqError || 'network_unreachable')
+        if (status === 429) {
+          metrics.rateLimited += 1
+          steamRequestScheduler.pause(channel, parseRetryAfter(retryAfter), true)
         }
-        if (status === 403) throw new Error('Steam API 访问被拒绝（403）：请检查 API Key 是否有效，或确认游戏详情未设为私密')
-        if (status === 429) throw new Error('Steam API 请求过于频繁（429），请等待一分钟后重试')
-        if (status >= 500) throw new Error(`Steam 服务器错误（${status}）：Steam 服务暂时不可用，请稍后重试`)
-        throw new Error(`Steam API 请求失败: ${status}`)
+        if (status === 403) throw new SteamRequestError('Steam API 访问被拒绝（403）：请检查 API Key 是否有效，或确认游戏详情未设为私密', status)
+        if (status === 429) throw new SteamRequestError('Steam API 请求过于频繁（429）', status, retryAfter)
+        if (status >= 500) throw new SteamRequestError(`Steam 服务器错误（${status}）：Steam 服务暂时不可用`, status)
+        if (status === 0) throw new SteamRequestError(reqError || 'network_unreachable', status)
+        throw new SteamRequestError(`Steam API 请求失败: ${status}`, status)
       }
 
       return data as T
@@ -153,6 +243,7 @@ async function steamFetch<T>(
 
       // 判断是否可重试
       const msg = lastError.message
+      if (lastError.name === 'AbortError') throw lastError
       const isNet =
         msg.includes('Failed to fetch') ||
         msg.includes('NetworkError') ||
@@ -169,10 +260,13 @@ async function steamFetch<T>(
         msg.includes('timeout') ||
         msg.includes('Timeout') ||
         msg.includes('AbortError')
-      const is5xx = msg.includes('500') || msg.includes('502') || msg.includes('503')
-      const canRetry = (isNet || isTimeout || is5xx) && attempt < MAX_RETRIES
+      const status = lastError instanceof SteamRequestError ? lastError.status : -1
+      const is5xx = status >= 500 && status < 600
+      const is429 = status === 429
+      const canRetry = (isNet || isTimeout || is5xx || is429) && attempt < MAX_RETRIES
 
       if (!canRetry) {
+        metrics.failed += 1
         if (isNet || isTimeout) throw new Error('network_unreachable')
         throw lastError
       }
@@ -267,7 +361,11 @@ function steamIdTo64(steamId: string): string {
   return (BigInt(z) * 2n + BigInt(0x0110000100000000) + BigInt(y)).toString()
 }
 
-export async function getPlayerSummaries(apiKey: string, steamIds: string[]): Promise<PlayerSummary[]> {
+export async function getPlayerSummaries(
+  apiKey: string,
+  steamIds: string[],
+  options: SteamRequestOptions = {}
+): Promise<PlayerSummary[]> {
   const data = await steamFetch<{
     response: { players: Array<{
       steamid: string; personaname: string; profileurl: string
@@ -276,7 +374,7 @@ export async function getPlayerSummaries(apiKey: string, steamIds: string[]): Pr
     }> }
   }>(`${STEAM_API_BASE}/ISteamUser/GetPlayerSummaries/v2`, {
     key: apiKey, steamids: steamIds.join(',')
-  })
+  }, undefined, options)
 
   return (data.response.players || []).map(p => ({
     steamId: p.steamid, personaName: p.personaname, profileUrl: p.profileurl,
@@ -286,34 +384,46 @@ export async function getPlayerSummaries(apiKey: string, steamIds: string[]): Pr
 }
 
 export async function getOwnedGames(
-  apiKey: string, steamId: string, includeAppInfo = true, includeFreeGames = true
+  apiKey: string,
+  steamId: string,
+  includeAppInfo = true,
+  includeFreeGames = true,
+  options: SteamRequestOptions = {}
 ): Promise<OwnedGame[]> {
   const data = await steamFetch<{
     response: { game_count: number; games: Array<{
       appid: number; name: string; playtime_forever: number; playtime_2weeks: number
       playtime_windows_forever: number; playtime_mac_forever: number; playtime_linux_forever: number
       rtime_last_played: number; content_descriptorids: number[]; img_icon_url: string
+      has_community_visible_stats?: boolean
     }> }
   }>(`${STEAM_API_BASE}/IPlayerService/GetOwnedGames/v1`, {
     key: apiKey, steamid: steamId,
     include_appinfo: includeAppInfo ? '1' : '0',
     include_played_free_games: includeFreeGames ? '1' : '0'
-  })
+  }, undefined, options)
 
   return (data.response.games || []).map(g => ({
     appId: g.appid, name: g.name,
     playtimeForever: g.playtime_forever, playtime2Weeks: g.playtime_2weeks || 0,
     playtimeWindows: g.playtime_windows_forever, playtimeMac: g.playtime_mac_forever,
-    playtimeLinux: g.playtime_linux_forever, coverUrl: '',
+    playtimeLinux: g.playtime_linux_forever,
+    coverUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${g.appid}/library_600x900_2x.jpg`,
     iconUrl: g.img_icon_url
       ? `https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/${g.appid}/${g.img_icon_url}.jpg`
       : '',
-    tags: [], rtimeLastPlayed: g.rtime_last_played
+    tags: [],
+    contentDescriptorIds: g.content_descriptorids,
+    rtimeLastPlayed: g.rtime_last_played,
+    communityVisibleStats: g.has_community_visible_stats
   }))
 }
 
 export async function getPlayerAchievements(
-  apiKey: string, steamId: string, appId: number
+  apiKey: string,
+  steamId: string,
+  appId: number,
+  options: SteamRequestOptions = {}
 ): Promise<GameAchievementInfo | null> {
   try {
     const data = await steamFetch<{
@@ -322,7 +432,7 @@ export async function getPlayerAchievements(
       }> }
     }>(`${STEAM_API_BASE}/ISteamUserStats/GetPlayerAchievements/v1`, {
       key: apiKey, steamid: steamId, appid: String(appId), l: 'zh-CN'
-    })
+    }, undefined, { ...options, requestKey: options.requestKey || `achievements:${appId}` })
     if (!data.playerstats?.achievements) return null
 
     const achievements = data.playerstats.achievements.map(a => ({
@@ -331,9 +441,10 @@ export async function getPlayerAchievements(
     }))
     return { total: achievements.length, unlocked: achievements.filter(a => a.achieved).length, achievements }
   } catch (err) {
-    // 部分游戏可能不支持成就，或 API 暂时不可达，静默返回 null
+    // 400 通常表示该游戏没有可见成就，允许调用方写入短期负缓存。
     log(`成就获取失败 appId=${appId}: ${err instanceof Error ? err.message : String(err)}`)
-    return null
+    if (err instanceof SteamRequestError && err.status === 400) return null
+    throw err
   }
 }
 
@@ -348,7 +459,7 @@ export async function getGlobalAchievementPercentages(appId: number): Promise<Re
   } catch { return {} }
 }
 
-export async function getStoreAppDetails(appId: number): Promise<{
+export async function getStoreAppDetails(appId: number, options: SteamRequestOptions = {}): Promise<{
   coverUrl: string; tags: string[]; genres: string[]; categories: string[]; headerImage: string
 } | null> {
   try {
@@ -356,8 +467,9 @@ export async function getStoreAppDetails(appId: number): Promise<{
       [key: string]: { success: boolean; data?: { header_image: string; genres?: Array<{ description: string }>; categories?: Array<{ description: string }> } }
     }>(
       `${STEAM_STORE_API}/appdetails`,
-      { appids: String(appId), cc: 'US' },
-      { 'Accept-Language': 'en-US' }  // 强制英文响应，避免俄/韩等非预期语言
+      { appids: String(appId), cc: 'US', filters: 'basic,genres,categories' },
+      { 'Accept-Language': 'en-US' },
+      { ...options, requestKey: options.requestKey || `store:${appId}` }
     )
     const appData = data[String(appId)]
     if (!appData?.success || !appData?.data) return null
@@ -391,7 +503,10 @@ export async function getStoreAppDetails(appId: number): Promise<{
       // categories 包含所有非游戏标签（平台特性+商业模式+内容分级+软件工具）
       categories: translateTags(allCategories)
     }
-  } catch { return null }
+  } catch (error) {
+    if (error instanceof SteamRequestError && error.status === 400) return null
+    throw error
+  }
 }
 
 export async function getAchievementSchema(apiKey: string, appId: number): Promise<{

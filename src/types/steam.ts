@@ -39,6 +39,8 @@ export interface OwnedGame {
   contentDescriptorIds?: number[]
   /** 最后游玩时间（Unix 时间戳） */
   rtimeLastPlayed?: number
+  /** Steam 返回的社区统计提示，用于跳过明确不支持成就的游戏 */
+  communityVisibleStats?: boolean
 }
 
 /** 单个成就 */

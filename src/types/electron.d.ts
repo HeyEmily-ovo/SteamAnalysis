@@ -4,6 +4,8 @@ export interface SteamFetchResult {
   statusText: string
   data: unknown
   _error?: string
+  retryAfter?: string
+  errorCode?: string
 }
 
 export interface ElectronAPI {
@@ -17,7 +19,14 @@ export interface ElectronAPI {
   on: (channel: string, callback: (...args: unknown[]) => void) => () => void
 
   /** 通过 Electron 主进程 Chromium 网络栈发起请求（代理透传） */
-  steamFetch: (url: string, options?: { method?: string; timeout?: number; headers?: Record<string, string> }) => Promise<SteamFetchResult>
+  steamFetch: (url: string, options?: {
+    method?: string
+    timeout?: number
+    headers?: Record<string, string>
+    requestId?: string
+  }) => Promise<SteamFetchResult>
+  /** 取消已经交给主进程的请求 */
+  cancelSteamFetch: (requestId: string) => Promise<boolean>
 
   /** 代理变更事件 */
   onProxyChanged: (callback: (proxyUrl: string) => void) => () => void

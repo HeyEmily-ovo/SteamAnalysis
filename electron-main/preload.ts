@@ -22,8 +22,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Steam 网络请求（通过主进程 Chromium 网络栈，代理正确透传）
-  steamFetch: (url: string, options?: { method?: string; timeout?: number; headers?: Record<string, string> }) =>
+  steamFetch: (url: string, options?: {
+    method?: string
+    timeout?: number
+    headers?: Record<string, string>
+    requestId?: string
+  }) =>
     ipcRenderer.invoke('steam:fetch', url, options),
+  cancelSteamFetch: (requestId: string) => ipcRenderer.invoke('steam:fetch:cancel', requestId),
 
   // 代理变更事件
   onProxyChanged: (callback: (proxyUrl: string) => void) => {

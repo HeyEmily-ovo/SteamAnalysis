@@ -399,7 +399,9 @@ export function SettingsPage(): JSX.Element {
               <p className="text-sm text-steam-text mt-1">
                 成就数据缓存：<span className="text-steam-accent font-medium">{cacheInfo.achievementCount}</span> 条
               </p>
-              <p className="text-xs text-steam-textDim mt-2">缓存有效期 7 天，过期自动清理</p>
+              <p className="text-xs text-steam-textDim mt-2">
+                游戏资料缓存 30 天；成就按活跃度使用 1～7 天。过期数据会先展示，再在后台更新。
+              </p>
             </div>
             <button
               type="button"

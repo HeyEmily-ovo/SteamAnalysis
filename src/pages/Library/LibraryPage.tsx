@@ -1,4 +1,4 @@
-import { useDeferredValue, useState, useMemo } from 'react'
+import { useDeferredValue, useEffect, useState, useMemo } from 'react'
 import { motion } from 'framer-motion'
 import {
   Search, SlidersHorizontal, LayoutGrid, List,
@@ -110,7 +110,10 @@ function ContinueGameCard({ game, index }: { game: OwnedGame; index: number }): 
 }
 
 export function LibraryPage(): JSX.Element {
-  const { games, playerSummary, loading, error, progress, progressText, lastUpdated, loadLibrary, refreshLibrary } = useLibraryStore()
+  const {
+    games, playerSummary, loading, syncing, syncStage, syncProgress, syncWarning,
+    error, progress, progressText, lastUpdated, loadLibrary, refreshLibrary
+  } = useLibraryStore()
   const isConfigured = useSettingsStore((s) => s.isConfigured)
   const proxyUrl = useSettingsStore((s) => s.proxyUrl)
   const addPlan = usePlanStore((s) => s.addPlan)
@@ -125,6 +128,12 @@ export function LibraryPage(): JSX.Element {
   const [showSortMenu, setShowSortMenu] = useState(false)
   const [showFilterMenu, setShowFilterMenu] = useState(false)
   const [tagFilter, setTagFilter] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (isConfigured && games.length === 0 && !loading && !syncing && !error) {
+      void loadLibrary()
+    }
+  }, [error, games.length, isConfigured, loadLibrary, loading, syncing])
 
   // 筛选和排序
   const filteredGames = useMemo(() => {
@@ -246,7 +255,7 @@ export function LibraryPage(): JSX.Element {
     )
   }
 
-  if (loading) {
+  if (loading && games.length === 0) {
     return (
       <PageState
         type="loading"
@@ -258,7 +267,7 @@ export function LibraryPage(): JSX.Element {
     )
   }
 
-  if (error) {
+  if (error && games.length === 0) {
     const presentation = LIBRARY_ERROR_PRESENTATIONS[error.code]
     const privacyDetail = error.code === 'game_details_private' ? (
       <div>
@@ -281,7 +290,7 @@ export function LibraryPage(): JSX.Element {
       </p>
     ) : null
     const timeoutDetail = error.code === 'timeout_error' && proxyUrl ? (
-      <p>当前代理：<code className="rounded bg-steam-bg px-1.5 py-0.5 text-steam-accent">{proxyUrl}</code></p>
+      <p>当前使用代理通道，请在设置页检查代理是否仍可用。</p>
     ) : null
     const unknownDetail = error.code === 'unknown_error' && error.message ? (
       <p className="break-words">错误详情：{error.message}</p>
@@ -336,6 +345,30 @@ export function LibraryPage(): JSX.Element {
           <span className="px-2">·</span>
           {lastUpdated ? '最近同步于刚刚' : '等待首次同步'}
         </p>
+        {(syncing || syncWarning) ? (
+          <div className={`mt-3 flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-3 py-2 text-xs ${syncWarning ? 'border-steam-warning/30 bg-steam-warning/10 text-steam-warning' : 'border-steam-accent/20 bg-steam-accent/10 text-steam-textDim'}`}>
+            <span role="status" aria-live="polite" className="font-medium">
+              {syncWarning
+                ? '部分资料更新失败，可稍后重试'
+                : syncStage === 'core'
+                  ? '正在校验核心游戏库'
+                  : syncStage === 'metadata'
+                    ? '正在后台更新游戏资料'
+                    : '正在后台同步成就'}
+            </span>
+            {syncing && syncStage === 'metadata' ? (
+              <span aria-hidden="true">{syncProgress.metadata.completed} / {syncProgress.metadata.total}</span>
+            ) : null}
+            {syncing && syncStage === 'achievements' ? (
+              <span aria-hidden="true">{syncProgress.achievements.completed} / {syncProgress.achievements.total}</span>
+            ) : null}
+            {syncWarning ? (
+              <button type="button" onClick={() => void refreshLibrary()} className="font-medium text-steam-text underline underline-offset-2">
+                重新同步
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_180px]">

@@ -27,3 +27,16 @@ export function createLargeLibrary(count = 1000): OwnedGame[] {
     tags: index % 2 === 0 ? ['动作', '独立'] : ['策略', '模拟']
   }))
 }
+
+/** 同步性能测试使用的 150 款脱敏游戏夹具。 */
+export function createSyncPerformanceLibrary(count = 150): OwnedGame[] {
+  return Array.from({ length: count }, (_, index) => createGame({
+    appId: index + 1,
+    name: `同步测试游戏 ${String(index + 1).padStart(3, '0')}`,
+    playtimeForever: index < 50 ? (50 - index) * 120 : 0,
+    playtime2Weeks: index < 10 ? 60 : 0,
+    rtimeLastPlayed: index < 20 ? 2_000_000_000 - index : 0,
+    communityVisibleStats: index % 7 !== 0,
+    tags: index % 5 === 0 ? [] : ['动作']
+  }))
+}

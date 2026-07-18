@@ -176,3 +176,95 @@ test('1000 条游戏库搜索保持响应', async ({ page }, testInfo) => {
   await expect(page.locator('.game-card-auto')).toHaveCount(1)
   await assertNoOverflow(page)
 })
+
+test('本地快照在核心网络挂起时仍于 1 秒内可操作', async ({ page }) => {
+  await page.goto('/#/library')
+  await page.evaluate(async () => {
+    const { useSettingsStore, useLibraryStore } = await import('/src/stores/index.ts')
+    const { saveLibrarySnapshot, clearAllCache } = await import('/src/services/cache.ts')
+    // 先完成请求层模块转换，避免首次开发态动态导入干扰快照计时。
+    await import('/src/services/steam-api.ts')
+    await clearAllCache()
+    await saveLibrarySnapshot({
+      steamId: 'mock-id',
+      playerSummary: {
+        steamId: 'mock-id', personaName: '快照玩家', profileUrl: '', avatar: '',
+        avatarMedium: '', avatarFull: '', personaState: 1
+      },
+      games: [{
+        appId: 42,
+        name: '快照恢复游戏',
+        playtimeForever: 600,
+        playtime2Weeks: 60,
+        playtimeWindows: 600,
+        playtimeMac: 0,
+        playtimeLinux: 0,
+        iconUrl: '',
+        communityVisibleStats: true
+      }]
+    })
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        steamFetch: () => new Promise(() => undefined),
+        cancelSteamFetch: async () => true,
+        invoke: async () => undefined
+      }
+    })
+    useLibraryStore.getState().clearLibrary()
+    useSettingsStore.setState({ apiKey: 'mock-key', steamId: 'mock-id', isConfigured: true })
+  })
+
+  await expect(page.getByRole('heading', { name: '我的游戏档案' })).toBeVisible()
+  await expect(page.getByRole('article').getByRole('heading', { name: '快照恢复游戏' })).toBeVisible()
+  await expect(page.getByRole('searchbox', { name: '搜索游戏名或标签' })).toBeEnabled()
+  const snapshotReadyMs = await page.evaluate(async () => {
+    const { useLibraryStore } = await import('/src/stores/index.ts')
+    return useLibraryStore.getState().performanceMetrics.snapshotReadyMs
+  })
+  expect(snapshotReadyMs).not.toBeNull()
+  expect(snapshotReadyMs!).toBeLessThanOrEqual(1000)
+  await assertNoOverflow(page)
+})
+
+test('后台同步和手动刷新不清空游戏卡片或禁用浏览操作', async ({ page }, testInfo) => {
+  await seedApp(page)
+  await page.evaluate(async () => {
+    const { useLibraryStore } = await import('/src/stores/index.ts')
+    useLibraryStore.setState({
+      loading: false,
+      syncing: true,
+      syncStage: 'metadata',
+      syncProgress: {
+        metadata: { completed: 3, total: 12, failed: 0 },
+        achievements: { completed: 0, total: 6, failed: 0 }
+      },
+      refreshLibrary: async () => {
+        useLibraryStore.setState({ loading: false, syncing: true, syncStage: 'core' })
+      }
+    })
+  })
+
+  await expect(page.getByRole('heading', { name: '我的游戏档案' })).toBeVisible()
+  await expect(page.getByText('正在后台更新游戏资料')).toBeVisible()
+  const search = page.getByRole('searchbox', { name: '搜索游戏名或标签' })
+  await search.fill('唯一检索目标')
+  await expect(page.getByText('显示 1 / 12')).toBeVisible()
+  await page.getByRole('button', { name: '列表视图' }).click()
+  await expect(page.getByRole('button', { name: '列表视图' })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: '网格视图' }).click()
+  await page.getByRole('button', { name: /游玩时长/ }).click()
+  await page.getByRole('button', { name: '游戏名称', exact: true }).click()
+
+  if (testInfo.project.name === 'desktop-1440') {
+    await page.getByRole('button', { name: '刷新游戏库数据' }).click()
+  } else {
+    await page.evaluate(async () => {
+      const { useLibraryStore } = await import('/src/stores/index.ts')
+      await useLibraryStore.getState().refreshLibrary()
+    })
+  }
+  await expect(page.getByText('唯一检索目标')).toBeVisible()
+  await expect(page.getByRole('searchbox', { name: '搜索游戏名或标签' })).toHaveValue('唯一检索目标')
+  await assertNoOverflow(page)
+})

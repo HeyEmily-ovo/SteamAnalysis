@@ -14,6 +14,9 @@ export function TitleBar({ isMaximized: externalMax }: TitleBarProps): JSX.Eleme
   const playerSummary = useLibraryStore((s) => s.playerSummary)
   const lastUpdated = useLibraryStore((s) => s.lastUpdated)
   const loading = useLibraryStore((s) => s.loading)
+  const syncing = useLibraryStore((s) => s.syncing)
+  const syncStage = useLibraryStore((s) => s.syncStage)
+  const syncProgress = useLibraryStore((s) => s.syncProgress)
   const refreshLibrary = useLibraryStore((s) => s.refreshLibrary)
 
   const routeLabel = {
@@ -52,13 +55,19 @@ export function TitleBar({ isMaximized: externalMax }: TitleBarProps): JSX.Eleme
         <button
           type="button"
           onClick={() => void refreshLibrary()}
-          disabled={loading || games.length === 0}
+          disabled={loading || (syncing && syncStage === 'core') || games.length === 0}
           aria-label="刷新游戏库数据"
           className="no-drag hidden h-9 items-center gap-2 rounded-xl border border-steam-border bg-steam-card px-4 text-[11px] text-steam-textDim transition-colors enabled:hover:border-steam-accent/40 enabled:hover:text-steam-text disabled:cursor-default lg:flex"
         >
           <span className={`h-1.5 w-1.5 rounded-full ${lastUpdated ? 'bg-steam-green' : 'bg-steam-textMuted'}`} />
-          {loading ? '正在同步' : lastUpdated ? '刚刚同步' : '等待同步'}
-          <RefreshCw size={11} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+          {loading || syncStage === 'core'
+            ? '正在更新核心'
+            : syncing && syncStage === 'metadata'
+              ? `资料 ${syncProgress.metadata.completed}/${syncProgress.metadata.total}`
+              : syncing && syncStage === 'achievements'
+                ? `成就 ${syncProgress.achievements.completed}/${syncProgress.achievements.total}`
+                : lastUpdated ? '刚刚同步' : '等待同步'}
+          <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} aria-hidden="true" />
         </button>
 
         <div className="flex min-w-0 items-center gap-2 px-1">

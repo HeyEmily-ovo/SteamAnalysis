@@ -111,7 +111,7 @@ export function Sidebar(): JSX.Element {
         </div>
         <div className="mt-3 flex items-center gap-2 border-t border-steam-border pt-2 text-[10px] text-steam-textMuted">
           <span className="h-1.5 w-1.5 rounded-full bg-steam-green" />
-          本地缓存 · 7 天
+          本地快照 · 后台校验
         </div>
       </div>
     </aside>
