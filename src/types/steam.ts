@@ -85,6 +85,108 @@ export interface PlanItem {
   completedAt?: number
 }
 
+/** 代表作摘要 */
+export interface PersonaSignatureGame {
+  appId: number
+  name: string
+  hours: number
+  sharePercent: number
+  achievementRate: number | null
+  coverUrl: string
+  headerImage?: string
+}
+
+/** 游玩深度分层 */
+export interface PersonaDepthTier {
+  key: 'unplayed' | 'brief' | 'moderate' | 'deep' | 'hallOfFame'
+  label: string
+  rangeHint: string
+  count: number
+  percentage: number
+}
+
+/** 近期动态与品味迁移 */
+export interface PersonaRecentMomentum {
+  recentHours: number
+  dailyAverageHours: number
+  recentGamesCount: number
+  activeLast30Days: number
+  activeLast90Days: number
+  statusLabel: string
+  recentTopTag: string | null
+  allTimeTopTag: string | null
+  tasteShiftLabel: string
+  tasteShiftDetail: string
+  newFocusGames: string[]
+  returningGames: string[]
+}
+
+/** 成就与作息画像 */
+export interface PersonaMasteryProfile {
+  trackedGames: number
+  totalAchievements: number
+  unlockedAchievements: number
+  overallRate: number
+  perfectGames: number
+  highCompletionGames: number
+  styleLabel: string
+  styleDescription: string
+  scheduleSampleCount: number
+  scheduleLabel: string | null
+  weekendSharePercent: number | null
+  timeSlots: Array<{
+    key: 'dawn' | 'afternoon' | 'evening' | 'lateNight'
+    label: string
+    range: string
+    count: number
+    percentage: number
+  }>
+}
+
+/** 六维雷达图的文字解释 */
+export interface PersonaDimensionInsight {
+  key: keyof PersonaDimensions
+  label: string
+  score: number
+  reason: string
+}
+
+/** 深度画像分析数据 */
+export interface PersonaDeepAnalysis {
+  /** 已游玩占比（%） */
+  activationRate: number
+  /** 超过 2 小时的有效转化占比（%） */
+  engagedRate: number
+  /** 已游玩游戏中位数时长（小时） */
+  medianHours: number
+  /** 已游玩游戏平均时长（小时） */
+  averageHours: number
+  /** Top 1 游戏占总时长百分比 */
+  top1SharePercent: number
+  /** Top 3 游戏占总时长百分比 */
+  top3SharePercent: number
+  /** 注意力结构标签（如单核专精型/核心轮换型/广域探索型） */
+  focusStyleLabel: string
+  /** 注意力结构解读 */
+  focusStyleDetail: string
+  /** 账号服役年数（有 timeCreated 时可用） */
+  accountYears: number | null
+  /** 年均投入时长（小时） */
+  hoursPerYear: number | null
+  /** 平台占比（有平台时长数据时可用） */
+  platforms: Array<{ name: 'Windows' | 'macOS' | 'Linux'; hours: number; percentage: number }>
+  /** Top 3 代表作 */
+  signatureGames: PersonaSignatureGame[]
+  /** 五档深度分布 */
+  depthTiers: PersonaDepthTier[]
+  /** 近期动态与品味迁移 */
+  recentMomentum: PersonaRecentMomentum
+  /** 成就与作息画像 */
+  mastery: PersonaMasteryProfile
+  /** 六维逐项解释 */
+  dimensionInsights: PersonaDimensionInsight[]
+}
+
 /** 玩家画像 */
 export interface PlayerPersona {
   /** 主要类型 */
@@ -94,10 +196,12 @@ export interface PlayerPersona {
   /** 各类型得分 */
   typeScores: Record<PlayerType, number>
   /** 核心标签 Top 10 */
-  topTags: { name: string; hours: number; percentage: number }[]
+  topTags: { name: string; hours: number; count: number; percentage: number }[]
   /** 属性维度 */
   dimensions: PersonaDimensions
-  /** AI 生成的形象解读 */
+  /** 结构化深度分析 */
+  deep: PersonaDeepAnalysis
+  /** 生成的形象解读 */
   description: string
   /** 游玩习惯特征 */
   habits: string[]

@@ -134,11 +134,14 @@ async function requestOnce(
   const timeoutId = setTimeout(cancel, timeout)
   try {
     const resp = await fetch(url, { signal: controller.signal, headers })
-    const json = await resp.json()
+    const text = await resp.text()
+    let data: unknown = text
+    try { data = JSON.parse(text) } catch { /* 非 JSON 响应（如 429/502 HTML） */ }
     return {
       ok: resp.ok,
       status: resp.status,
-      data: json,
+      data,
+      error: resp.ok ? '' : `HTTP ${resp.status}: ${resp.statusText}`,
       retryAfter: resp.headers.get('Retry-After') || undefined
     }
   } finally {
@@ -340,25 +343,42 @@ const GAMEPLAY_GENRES = new Set([
 
 // ===== Steam API 方法 =====
 
-export async function resolveSteamId(apiKey: string, input: string): Promise<string> {
-  if (/^\d{17}$/.test(input)) return input
-  if (input.startsWith('STEAM_')) return steamIdTo64(input)
+export async function resolveSteamId(
+  apiKey: string,
+  input: string,
+  options: SteamRequestOptions = {}
+): Promise<string> {
+  const trimmed = input.trim()
+  if (!trimmed) throw new Error('SteamID 不能为空')
 
-  const data = await steamFetch<{ response: { steamid?: string; success: number; message?: string } }>(
+  // 支持直接粘贴 Steam 个人资料链接
+  const profileMatch = trimmed.match(/steamcommunity\.com\/profiles\/(\d{17})\/?/i)
+  if (profileMatch) return profileMatch[1]
+
+  const vanityUrlMatch = trimmed.match(/steamcommunity\.com\/id\/([^/?#]+)\/?/i)
+  const candidate = vanityUrlMatch ? vanityUrlMatch[1] : trimmed
+
+  if (/^\d{17}$/.test(candidate)) return candidate
+  if (/^STEAM_/i.test(candidate)) return steamIdTo64(candidate)
+
+  const data = await steamFetch<{ response?: { steamid?: string; success: number; message?: string } }>(
     `${STEAM_API_BASE}/ISteamUser/ResolveVanityURL/v1`,
-    { key: apiKey, vanityurl: input }
+    { key: apiKey.trim(), vanityurl: candidate },
+    undefined,
+    options
   )
-  if (data.response.success !== 1 || !data.response.steamid) {
-    throw new Error(`无法找到玩家: ${data.response.message || input}`)
+  if (data.response?.success !== 1 || !data.response.steamid) {
+    throw new Error(`无法找到玩家: ${data.response?.message || candidate}`)
   }
   return data.response.steamid
 }
 
 function steamIdTo64(steamId: string): string {
-  const parts = steamId.split(':')
-  if (parts.length !== 3) throw new Error(`无效的 SteamID 格式: ${steamId}`)
-  const y = parseInt(parts[1]), z = parseInt(parts[2])
-  return (BigInt(z) * 2n + BigInt(0x0110000100000000) + BigInt(y)).toString()
+  const match = steamId.trim().match(/^STEAM_[0-5]:([01]):(\d+)$/i)
+  if (!match) throw new Error(`无效的 SteamID 格式: ${steamId}`)
+  const y = BigInt(match[1])
+  const z = BigInt(match[2])
+  return (z * 2n + 0x0110000100000000n + y).toString()
 }
 
 export async function getPlayerSummaries(
@@ -432,7 +452,7 @@ export async function getPlayerAchievements(
       }> }
     }>(`${STEAM_API_BASE}/ISteamUserStats/GetPlayerAchievements/v1`, {
       key: apiKey, steamid: steamId, appid: String(appId), l: 'zh-CN'
-    }, undefined, { ...options, requestKey: options.requestKey || `achievements:${appId}` })
+    }, undefined, { ...options, requestKey: options.requestKey || `achievements:${steamId}:${appId}` })
     if (!data.playerstats?.achievements) return null
 
     const achievements = data.playerstats.achievements.map(a => ({
@@ -477,10 +497,10 @@ export async function getStoreAppDetails(appId: number, options: SteamRequestOpt
     const rawCategories = (appData.data.categories || []).map(c => c.description)
     const headerImage = appData.data.header_image
 
-    // 从 header_image URL 提取 CDN 域名和路径前缀，构造同源 library capsule URL
+    // 从 header_image URL 提取 CDN 域名和路径前缀（兼容 ?t= 缓存参数和哈希目录），构造同源 library capsule URL
     let coverUrl = `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_600x900_2x.jpg`
     if (headerImage) {
-      const match = headerImage.match(/^(https:\/\/[^/]+\/(?:.*\/)?)steam\/apps\/\d+\/header\.jpg$/)
+      const match = headerImage.match(/^(https:\/\/[^/]+\/(?:.*\/)?)steam\/apps\/\d+\/(?:[^/?#]+\/)?header\.jpg(?:[?#].*)?$/i)
       if (match) {
         coverUrl = `${match[1]}steam/apps/${appId}/library_600x900_2x.jpg`
       }

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, useEffect } from 'react'
-import { HashRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AnimatePresence, MotionConfig } from 'framer-motion'
 import { useSettingsStore } from '@/stores'
 import { TitleBar } from './layout/TitleBar'
@@ -11,6 +11,22 @@ const PlannerPage = lazy(() => import('@/pages/Planner/PlannerPage').then((modul
 const StatsPage = lazy(() => import('@/pages/Stats/StatsPage').then((module) => ({ default: module.StatsPage })))
 const PersonaPage = lazy(() => import('@/pages/Persona/PersonaPage').then((module) => ({ default: module.PersonaPage })))
 const SettingsPage = lazy(() => import('@/pages/Settings/SettingsPage').then((module) => ({ default: module.SettingsPage })))
+
+function AnimatedRoutes(): JSX.Element {
+  const location = useLocation()
+  return (
+    <AnimatePresence mode="wait">
+      <Routes location={location} key={location.pathname}>
+        <Route path="/" element={<Navigate to="/library" replace />} />
+        <Route path="/library" element={<LibraryPage />} />
+        <Route path="/planner" element={<PlannerPage />} />
+        <Route path="/stats" element={<StatsPage />} />
+        <Route path="/persona" element={<PersonaPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+      </Routes>
+    </AnimatePresence>
+  )
+}
 
 export function App(): JSX.Element {
   const theme = useSettingsStore((s) => s.theme)
@@ -37,9 +53,17 @@ export function App(): JSX.Element {
   }, [setProxyUrl])
 
   useEffect(() => {
-    return window.electronAPI?.onMaximizeChange((maximized: boolean) => {
+    let active = true
+    window.electronAPI?.isMaximized?.().then((maximized) => {
+      if (active && typeof maximized === 'boolean') setIsMaximized(maximized)
+    })
+    const unsubscribe = window.electronAPI?.onMaximizeChange((maximized: boolean) => {
       setIsMaximized(maximized)
     })
+    return () => {
+      active = false
+      unsubscribe?.()
+    }
   }, [])
 
   return (
@@ -59,16 +83,7 @@ export function App(): JSX.Element {
                   />
                 )}
               >
-                <AnimatePresence mode="wait">
-                  <Routes>
-                    <Route path="/" element={<Navigate to="/library" replace />} />
-                    <Route path="/library" element={<LibraryPage />} />
-                    <Route path="/planner" element={<PlannerPage />} />
-                    <Route path="/stats" element={<StatsPage />} />
-                    <Route path="/persona" element={<PersonaPage />} />
-                    <Route path="/settings" element={<SettingsPage />} />
-                  </Routes>
-                </AnimatePresence>
+                <AnimatedRoutes />
               </Suspense>
             </main>
           </div>

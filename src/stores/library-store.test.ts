@@ -10,6 +10,7 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reje
 }
 
 const mocks = vi.hoisted(() => ({
+  resolveSteamId: vi.fn(),
   getPlayerSummaries: vi.fn(),
   getOwnedGames: vi.fn(),
   getStoreAppDetails: vi.fn(),
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/services/steam-api', () => ({
+  resolveSteamId: mocks.resolveSteamId,
   getPlayerSummaries: mocks.getPlayerSummaries,
   getOwnedGames: mocks.getOwnedGames,
   getStoreAppDetails: mocks.getStoreAppDetails,
@@ -48,6 +50,7 @@ vi.mock('@/services/cache', () => ({
 }))
 
 import { useLibraryStore, waitForLibrarySync } from './library-store'
+import { usePlanStore } from './plan-store'
 import { useSettingsStore } from './settings-store'
 
 const game = createGame({ appId: 42, name: '成就测试', communityVisibleStats: true })
@@ -80,13 +83,15 @@ describe('游戏库分层同步状态', () => {
   beforeEach(() => {
     useSettingsStore.setState({ apiKey: 'mock-key', steamId: 'mock-id', isConfigured: true })
     useLibraryStore.getState().clearLibrary()
+    usePlanStore.getState().clearAll()
+    mocks.resolveSteamId.mockReset().mockImplementation(async (_key: string, id: string) => id)
     mocks.getLibrarySnapshot.mockReset().mockResolvedValue(null)
     mocks.getPlayerSummaries.mockReset().mockResolvedValue([summary])
     mocks.getOwnedGames.mockReset().mockResolvedValue([game])
     mocks.getStoreAppDetails.mockReset().mockResolvedValue(null)
     mocks.getPlayerAchievements.mockReset().mockResolvedValue(null)
     mocks.getCachedGameMetaBatch.mockReset().mockImplementation(async (ids: number[]) => new Map(ids.map(id => [id, { status: 'missing' }])))
-    mocks.getCachedAchievementsBatch.mockReset().mockImplementation(async (ids: number[]) => new Map(ids.map(id => [id, { status: 'missing' }])))
+    mocks.getCachedAchievementsBatch.mockReset().mockImplementation(async (_steamId: string, ids: number[]) => new Map(ids.map(id => [id, { status: 'missing' }])))
     mocks.saveLibrarySnapshot.mockReset().mockImplementation(async (value: Omit<CachedLibrarySnapshot, 'cachedAt'>) => ({ ...value, cachedAt: Date.now() }))
     mocks.cacheGameMetaBatch.mockReset().mockResolvedValue([])
     mocks.cacheGameMetaNegative.mockReset().mockResolvedValue(undefined)
@@ -216,5 +221,43 @@ describe('游戏库分层同步状态', () => {
     expect(useLibraryStore.getState().games).toHaveLength(1)
     expect(useLibraryStore.getState().error).toBeNull()
     expect(useLibraryStore.getState().syncWarning?.message).toContain('部分资料更新失败')
+  })
+
+  it('自定义 URL 会先解析为 SteamID64 再加载并自动检查计划完成度', async () => {
+    useSettingsStore.setState({ apiKey: 'mock-key', steamId: 'custom-vanity', isConfigured: true })
+    mocks.resolveSteamId.mockResolvedValueOnce('76561198000000001')
+    usePlanStore.getState().addPlan({
+      appId: game.appId,
+      gameName: game.name,
+      coverUrl: game.coverUrl,
+      targetMinutes: 60,
+      currentMinutes: 0
+    })
+
+    await useLibraryStore.getState().loadLibrary()
+    await waitForLibrarySync()
+
+    expect(mocks.resolveSteamId).toHaveBeenCalledWith('mock-key', 'custom-vanity', expect.anything())
+    expect(mocks.getOwnedGames).toHaveBeenCalledWith('mock-key', '76561198000000001', true, true, expect.anything())
+    expect(usePlanStore.getState().plans[0].completed).toBe(true)
+  })
+
+  it('切换账号时清空旧账号内存数据，不把旧账号成就混入新账号', async () => {
+    const accountAGame = createGame({ appId: 42, name: '共同游戏', achievements: { total: 10, unlocked: 9, achievements: [] } })
+    mocks.getOwnedGames.mockResolvedValueOnce([accountAGame])
+    mocks.getPlayerAchievements.mockResolvedValueOnce({ total: 10, unlocked: 9, achievements: [] })
+    useSettingsStore.setState({ apiKey: 'mock-key', steamId: '76561198000000001', isConfigured: true })
+    await useLibraryStore.getState().loadLibrary()
+    await waitForLibrarySync()
+    expect(useLibraryStore.getState().games[0].achievements?.unlocked).toBe(9)
+
+    const accountBGame = createGame({ appId: 42, name: '共同游戏', achievements: undefined })
+    mocks.getOwnedGames.mockResolvedValueOnce([accountBGame])
+    mocks.getPlayerAchievements.mockResolvedValueOnce(null)
+    useSettingsStore.setState({ apiKey: 'mock-key', steamId: '76561198000000002', isConfigured: true })
+    await useLibraryStore.getState().loadLibrary()
+    await waitForLibrarySync()
+
+    expect(useLibraryStore.getState().games[0].achievements).toBeUndefined()
   })
 })

@@ -107,4 +107,54 @@ describe('Steam 请求调度器', () => {
     await third
     expect(started[2]).toBe(1300)
   })
+
+  it('取消旧请求后同键新请求不会复用正在中止的 Promise', async () => {
+    const scheduler = new SteamRequestScheduler({ webApi: { maxConcurrent: 2, startIntervalMs: 0 } })
+    const oldGate = deferred<string>()
+    const oldController = new AbortController()
+    const newController = new AbortController()
+
+    const oldPromise = scheduler.schedule({
+      channel: 'webApi',
+      key: 'same-key',
+      signal: oldController.signal,
+      task: async () => oldGate.promise
+    })
+    oldController.abort()
+
+    const newPromise = scheduler.schedule({
+      channel: 'webApi',
+      key: 'same-key',
+      signal: newController.signal,
+      task: async () => 'fresh-result'
+    })
+
+    await expect(newPromise).resolves.toBe('fresh-result')
+    oldGate.resolve('stale-result')
+    await oldPromise
+  })
+
+  it('限流降并发后在暂停结束且请求成功时自动恢复并发度', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    const scheduler = new SteamRequestScheduler({ storeApi: { maxConcurrent: 2, startIntervalMs: 0 } })
+    scheduler.pause('storeApi', 100, true)
+
+    await vi.advanceTimersByTimeAsync(100)
+    // 第一次成功探针后，并发从 1 恢复到 2
+    await scheduler.schedule({ channel: 'storeApi', key: 'probe', task: async () => 'ok' })
+
+    const gate = deferred<void>()
+    const started: string[] = []
+    const p1 = scheduler.schedule({
+      channel: 'storeApi', key: 'r1', task: async () => { started.push('r1'); await gate.promise }
+    })
+    const p2 = scheduler.schedule({
+      channel: 'storeApi', key: 'r2', task: async () => { started.push('r2'); await gate.promise }
+    })
+    await Promise.resolve()
+    expect(started).toEqual(['r1', 'r2'])
+    gate.resolve()
+    await Promise.all([p1, p2])
+  })
 })

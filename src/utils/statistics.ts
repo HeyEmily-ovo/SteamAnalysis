@@ -41,3 +41,26 @@ export function buildGameplayTagStats(
     .slice(0, limit)
     .map(([name, minutes]) => ({ name, hours: Math.round(minutes / 60) }))
 }
+
+export const ACHIEVEMENT_RANGES = [
+  { name: '0%', min: 0, max: 0 },
+  { name: '1-25%', min: 1, max: 25 },
+  { name: '26-50%', min: 26, max: 50 },
+  { name: '51-75%', min: 51, max: 75 },
+  { name: '76-99%', min: 76, max: 99 },
+  { name: '100%', min: 100, max: 100 }
+] as const
+
+/** 仅统计已拉取且包含有效成就的游戏，使用互斥整数区间避免边界重复计数。 */
+export function buildAchievementDistribution(
+  games: Pick<OwnedGame, 'achievements'>[]
+): Array<{ name: string; value: number }> {
+  const gamesWithAchievements = games.filter((game) => game.achievements && game.achievements.total > 0)
+  return ACHIEVEMENT_RANGES.map((range) => {
+    const count = gamesWithAchievements.filter((game) => {
+      const rate = Math.round((game.achievements!.unlocked / game.achievements!.total) * 100)
+      return rate >= range.min && rate <= range.max
+    }).length
+    return { name: range.name, value: count }
+  }).filter((item) => item.value > 0)
+}

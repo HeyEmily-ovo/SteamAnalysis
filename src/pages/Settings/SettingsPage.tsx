@@ -1,10 +1,31 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { Key, Database, Trash2, ExternalLink, Wifi, RefreshCw, Bug, Settings2, ShieldCheck, Palette } from 'lucide-react'
+import { Key, Database, Trash2, ExternalLink, Wifi, RefreshCw, Bug, Settings2, ShieldCheck, Palette, Eye, EyeOff } from 'lucide-react'
 import { useLibraryStore, usePlanStore, useSettingsStore } from '@/stores'
 import { clearAllCache, clearAllData, getCacheInfo } from '@/services/cache'
 import { checkNetworkConnectivity, resetNetworkCheck } from '@/services/steam-api'
 import { ConfirmDialog, PageHeader } from '@/components/ui'
+
+const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks4:', 'socks5:', 'socks5h:'])
+
+function validateProxyInput(raw: string): { ok: true; normalized: string } | { ok: false; error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, normalized: '' }
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  try {
+    const parsed = new URL(withScheme)
+    if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol.toLowerCase()) || !parsed.hostname) {
+      return { ok: false, error: '仅支持 http、https、socks4、socks5 代理地址' }
+    }
+    const portPart = parsed.port ? `:${parsed.port}` : ''
+    const authPart = parsed.username
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : ''
+    return { ok: true, normalized: `${parsed.protocol.toLowerCase()}//${authPart}${parsed.hostname}${portPart}` }
+  } catch {
+    return { ok: false, error: '代理地址格式无效，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080' }
+  }
+}
 
 export function SettingsPage(): JSX.Element {
   const { apiKey, steamId, setApiKey, setSteamId, isConfigured, theme, setTheme, proxyUrl, setProxyUrl, resetSettings } = useSettingsStore()
@@ -12,7 +33,9 @@ export function SettingsPage(): JSX.Element {
   const clearPlans = usePlanStore((s) => s.clearAll)
   const [cacheInfo, setCacheInfo] = useState({ gameMetaCount: 0, achievementCount: 0 })
   const [saved, setSaved] = useState(false)
+  const [showApiKey, setShowApiKey] = useState(false)
   const [proxyChanged, setProxyChanged] = useState(false)
+  const [proxyError, setProxyError] = useState<string | null>(null)
   const [networkStatus, setNetworkStatus] = useState<'idle' | 'checking' | 'reachable' | 'unreachable'>('idle')
   const [diagLogs, setDiagLogs] = useState<string[] | null>(null)
   const [diagRunning, setDiagRunning] = useState(false)
@@ -20,6 +43,7 @@ export function SettingsPage(): JSX.Element {
   const [resetting, setResetting] = useState(false)
   const [dataStatus, setDataStatus] = useState<string | null>(null)
 
+  const committedSteamIdRef = useRef(steamId.trim())
   // 代理地址草稿（光标离开时才提交到 store）
   const [proxyDraft, setProxyDraft] = useState(proxyUrl)
   const proxyDraftRef = useRef(proxyDraft)
@@ -47,27 +71,60 @@ export function SettingsPage(): JSX.Element {
     setTimeout(() => setSaved(false), 2000)
   }
 
+  const handleApiKeyBlur = (): void => {
+    const trimmed = apiKey.trim()
+    if (trimmed !== apiKey) setApiKey(trimmed)
+    handleSave()
+  }
+
+  const handleSteamIdBlur = (): void => {
+    const trimmed = steamId.trim()
+    if (trimmed !== steamId) setSteamId(trimmed)
+    if (trimmed !== committedSteamIdRef.current) {
+      committedSteamIdRef.current = trimmed
+      clearLibrary()
+    }
+    handleSave()
+  }
+
   const commitProxy = useCallback(async (url: string): Promise<void> => {
-    setProxyUrl(url)
+    const validation = validateProxyInput(url)
+    if (!validation.ok) {
+      setProxyError(validation.error)
+      setProxyChanged(false)
+      return
+    }
+
+    setProxyError(null)
+    const normalized = validation.normalized
+    setProxyDraft(normalized)
+    setProxyUrl(normalized)
     setProxyChanged(true)
     resetNetworkCheck()
     // 通过 IPC 设置代理
-    await window.electronAPI?.invoke('proxy:set', url)
-    handleSave()
+    try {
+      await window.electronAPI?.invoke('proxy:set', normalized)
+      handleSave()
+    } catch (e: unknown) {
+      setProxyChanged(false)
+      setProxyError(e instanceof Error ? e.message : '代理设置失败')
+    }
   }, [setProxyUrl])
 
   const handleProxyBlur = (): void => {
-    const draft = proxyDraftRef.current
+    const draft = proxyDraftRef.current.trim()
     if (draft !== proxyUrl) {
-      commitProxy(draft)
+      void commitProxy(draft)
+    } else {
+      setProxyError(null)
     }
   }
 
   const handleProxyKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
     if (e.key === 'Enter') {
-      const draft = proxyDraftRef.current
+      const draft = proxyDraftRef.current.trim()
       if (draft !== proxyUrl) {
-        commitProxy(draft)
+        void commitProxy(draft)
       }
       ;(e.target as HTMLInputElement).blur()
     }
@@ -75,6 +132,7 @@ export function SettingsPage(): JSX.Element {
 
   const handleClearProxy = async (): Promise<void> => {
     setProxyDraft('')
+    setProxyError(null)
     await commitProxy('')
   }
 
@@ -89,10 +147,10 @@ export function SettingsPage(): JSX.Element {
     setResetting(true)
     try {
       await clearAllData()
-      await window.electronAPI?.invoke('proxy:clear')
       clearLibrary()
       clearPlans()
       resetSettings()
+      committedSteamIdRef.current = ''
       const info = await getCacheInfo()
       setCacheInfo(info)
       setDataStatus('全部本地数据已重置。')
@@ -104,6 +162,7 @@ export function SettingsPage(): JSX.Element {
 
   const handleTestNetwork = async (): Promise<void> => {
     setNetworkStatus('checking')
+    resetNetworkCheck()
     const result = await checkNetworkConnectivity()
     setNetworkStatus(result.reachable ? 'reachable' : 'unreachable')
   }
@@ -112,10 +171,8 @@ export function SettingsPage(): JSX.Element {
     setDiagRunning(true)
     setDiagLogs(null)
     try {
-      // 同时跑前端检查和 Electron 主进程诊断
-      const [connResult] = await Promise.all([
-        checkNetworkConnectivity(),
-      ])
+      resetNetworkCheck()
+      const connResult = await checkNetworkConnectivity()
       const logs: string[] = []
       logs.push(`前端网络检查: ${connResult.reachable ? '✅ 可达' : '❌ 不可达'}`)
       if (connResult.error) logs.push(`  错误: ${connResult.error}`)
@@ -178,18 +235,29 @@ export function SettingsPage(): JSX.Element {
                 获取 Key <ExternalLink size={12} />
               </a>
             </label>
-            <input
-              id="steam-api-key"
-              type="text"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              onBlur={handleSave}
-              placeholder="输入你的 Steam Web API Key"
-              className="h-12 w-full rounded-xl border border-steam-border bg-steam-bg px-4
-                text-steam-text placeholder:text-steam-textDim/50
-                focus:outline-none focus:border-steam-accent focus:ring-1 focus:ring-steam-accent/30
-                transition-colors"
-            />
+            <div className="relative">
+              <input
+                id="steam-api-key"
+                type={showApiKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                onBlur={handleApiKeyBlur}
+                placeholder="输入你的 Steam Web API Key"
+                autoComplete="off"
+                className="h-12 w-full rounded-xl border border-steam-border bg-steam-bg pl-4 pr-11
+                  text-steam-text placeholder:text-steam-textDim/50
+                  focus:outline-none focus:border-steam-accent focus:ring-1 focus:ring-steam-accent/30
+                  transition-colors"
+              />
+              <button
+                type="button"
+                onClick={() => setShowApiKey((prev) => !prev)}
+                aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-steam-textDim transition-colors hover:bg-steam-cardHover hover:text-steam-text"
+              >
+                {showApiKey ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
           </div>
 
           <div>
@@ -204,7 +272,7 @@ export function SettingsPage(): JSX.Element {
               type="text"
               value={steamId}
               onChange={(e) => setSteamId(e.target.value)}
-              onBlur={handleSave}
+              onBlur={handleSteamIdBlur}
               placeholder="输入你的 SteamID64 或个人资料自定义 URL"
               className="h-12 w-full rounded-xl border border-steam-border bg-steam-bg px-4
                 text-steam-text placeholder:text-steam-textDim/50
@@ -310,10 +378,14 @@ export function SettingsPage(): JSX.Element {
               id="proxy-url"
               type="text"
               value={proxyDraft}
-              onChange={(e) => setProxyDraft(e.target.value)}
+              onChange={(e) => {
+                setProxyDraft(e.target.value)
+                if (proxyError) setProxyError(null)
+              }}
               onBlur={handleProxyBlur}
               onKeyDown={handleProxyKeyDown}
-              placeholder="留空使用直连（推荐）"
+              placeholder="留空使用直连（支持 http:// 或 socks5://）"
+              aria-invalid={!!proxyError}
               className="h-12 flex-1 rounded-xl border border-steam-border bg-steam-bg px-4
                 text-steam-text placeholder:text-steam-textDim/50
                 focus:outline-none focus:border-steam-accent focus:ring-1 focus:ring-steam-accent/30
@@ -329,6 +401,12 @@ export function SettingsPage(): JSX.Element {
               </button>
             )}
           </div>
+
+          {proxyError && (
+            <p role="alert" className="mt-2 text-xs text-steam-danger">
+              {proxyError}
+            </p>
+          )}
 
           {proxyChanged && (
             <motion.div

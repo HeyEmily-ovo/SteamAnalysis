@@ -1,4 +1,5 @@
-export { GameCard } from './GameCard'
+export { CoverImage, GameCard } from './GameCard'
+export type { CoverImageProps } from './GameCard'
 export { ProgressBar } from './ProgressBar'
 export { StatCard } from './StatCard'
 export { PageHeader } from './PageHeader'

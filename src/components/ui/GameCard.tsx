@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import type { KeyboardEvent } from 'react'
 import { motion } from 'framer-motion'
 import { Clock, Calendar, Trophy, Play, Check } from 'lucide-react'
@@ -11,6 +11,8 @@ interface GameCardProps {
   onSelect?: (game: OwnedGame) => void
   selected?: boolean
   compact?: boolean
+  /** 列表视图下相对于最高游玩时长的比例 (0-1)，用于背景进度条填充 */
+  playtimeRatio?: number
 }
 
 function formatHoursValue(minutes: number): string {
@@ -31,49 +33,80 @@ function PlaytimeValue({ minutes, label = '累计游玩' }: { minutes: number; l
   )
 }
 
+export interface CoverImageProps {
+  coverUrl?: string
+  headerImage?: string
+  alt?: string
+  className?: string
+  compactPlaceholder?: boolean
+}
+
 /**
  * 封面图组件 — 支持多级回退
  * Steam 封面格式：library_600x900_2x.jpg (1200×1800, 2:3 比例)
  * 回退链：2x 封面 → 标准封面 → header_image → 占位符
  */
-function CoverImage({ game, className }: { game: OwnedGame; className?: string }): JSX.Element {
+export function CoverImage({
+  coverUrl,
+  headerImage,
+  alt = '',
+  className,
+  compactPlaceholder = false
+}: CoverImageProps): JSX.Element {
   // 构建回退 URL 列表
   const urlChain = useMemo(() => {
     const urls: string[] = []
-    if (game.coverUrl) {
-      urls.push(game.coverUrl)
+    if (coverUrl) {
+      urls.push(coverUrl)
       // 如果 coverUrl 是 _2x 版本，添加非 2x 版本作为回退
-      if (game.coverUrl.includes('_2x')) {
-        urls.push(game.coverUrl.replace('_2x', ''))
+      if (coverUrl.includes('_2x')) {
+        urls.push(coverUrl.replace('_2x', ''))
       }
     }
     // header_image 作为最终回退（Store API 保证存在）
-    if (game.headerImage) {
-      urls.push(game.headerImage)
+    if (headerImage && !urls.includes(headerImage)) {
+      urls.push(headerImage)
     }
     return urls
-  }, [game.coverUrl, game.headerImage])
+  }, [coverUrl, headerImage])
 
   const [urlIndex, setUrlIndex] = useState(0)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState(false)
+  const prevCoverUrlRef = useRef(coverUrl)
+
+  useEffect(() => {
+    if (prevCoverUrlRef.current !== coverUrl) {
+      prevCoverUrlRef.current = coverUrl
+      setUrlIndex(0)
+      setLoaded(false)
+      setError(false)
+      return
+    }
+    // coverUrl 未变但后台同步补全了 headerImage：若此前已耗尽回退链，自动继续尝试新候选项
+    if (error && urlIndex + 1 < urlChain.length) {
+      setUrlIndex(urlIndex + 1)
+      setLoaded(false)
+      setError(false)
+    }
+  }, [coverUrl, error, urlChain.length, urlIndex])
 
   const handleError = useCallback(() => {
     if (urlIndex + 1 < urlChain.length) {
       setUrlIndex(prev => prev + 1)
+      setLoaded(false)
     } else {
       setError(true)
     }
   }, [urlIndex, urlChain.length])
 
-  // coverUrl 变化时重置状态
   const currentUrl = urlChain[urlIndex] || ''
 
   if (error || urlChain.length === 0) {
     return (
-      <div className={`flex flex-col items-center justify-center gap-2 text-steam-textDim ${className || ''}`}>
-        <Play size={32} />
-        <span className="text-xs">暂无封面</span>
+      <div className={`flex h-full w-full flex-col items-center justify-center gap-2 text-steam-textDim ${className || ''}`}>
+        <Play size={compactPlaceholder ? 16 : 32} />
+        {!compactPlaceholder && <span className="text-xs">暂无封面</span>}
       </div>
     )
   }
@@ -83,7 +116,7 @@ function CoverImage({ game, className }: { game: OwnedGame; className?: string }
       <img
         key={currentUrl}
         src={currentUrl}
-        alt={game.name}
+        alt={alt}
         className={`w-full h-full object-cover transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'} ${className || ''}`}
         onLoad={() => setLoaded(true)}
         onError={handleError}
@@ -96,13 +129,26 @@ function CoverImage({ game, className }: { game: OwnedGame; className?: string }
   )
 }
 
-export function GameCard({ game, index, viewMode, onSelect, selected, compact = false }: GameCardProps): JSX.Element {
+export function GameCard({
+  game,
+  index,
+  viewMode,
+  onSelect,
+  selected,
+  compact = false,
+  playtimeRatio = 0
+}: GameCardProps): JSX.Element {
   const recentHours = game.playtime2Weeks / 60
   const achievementRate = game.achievements
     ? game.achievements.total > 0
       ? game.achievements.unlocked / game.achievements.total
       : 0
     : 0
+  const isPerfectAchievement = !!(
+    game.achievements &&
+    game.achievements.total > 0 &&
+    game.achievements.unlocked === game.achievements.total
+  )
 
   const handleSelectionKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (!onSelect || (event.key !== 'Enter' && event.key !== ' ')) return
@@ -111,6 +157,9 @@ export function GameCard({ game, index, viewMode, onSelect, selected, compact = 
   }
 
   if (viewMode === 'list') {
+    const fillPercent = playtimeRatio > 0 ? Math.max(2, Math.min(100, playtimeRatio * 100)) : 0
+    const fillToken = isPerfectAchievement ? '--color-gold' : '--color-accent'
+
     return (
       <motion.div
         initial={{ opacity: 0, x: -20 }}
@@ -123,29 +172,58 @@ export function GameCard({ game, index, viewMode, onSelect, selected, compact = 
         aria-pressed={onSelect ? !!selected : undefined}
         aria-label={onSelect ? `${selected ? '取消选择' : '选择'} ${game.name}` : undefined}
         className={`
-          game-card-auto flex items-center gap-4 rounded-2xl border p-3
+          game-card-auto relative flex items-center gap-5 overflow-hidden rounded-2xl border px-5 py-4 transition-colors
           ${onSelect ? 'cursor-pointer card-hover' : ''}
           ${selected ? 'border-steam-accent bg-steam-accent/10 ring-2 ring-steam-accent/30' : 'border-steam-border bg-steam-card'}
         `}
       >
-        {/* 封面 */}
-        <div className="relative h-[72px] w-12 shrink-0 overflow-hidden rounded-lg bg-steam-bg">
-          <CoverImage game={game} />
+        {/* 方案 D：相对时长背景填充（全成就琥珀金 / 普通经典冰蓝） */}
+        {fillPercent > 0 && (
+          <>
+            <div
+              aria-hidden="true"
+              data-testid="list-playtime-fill"
+              data-tone={isPerfectAchievement ? 'gold' : 'accent'}
+              className="pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-500 ease-out"
+              style={{
+                width: `${fillPercent}%`,
+                background: `linear-gradient(90deg, rgb(var(${fillToken}) / 0.2) 0%, rgb(var(${fillToken}) / 0.06) 100%)`,
+                borderRight: `2px solid rgb(var(${fillToken}) / ${isPerfectAchievement ? 0.55 : 0.5})`
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 left-0 h-[2px] transition-[width] duration-500 ease-out"
+              style={{
+                width: `${fillPercent}%`,
+                backgroundColor: `rgb(var(${fillToken}) / ${isPerfectAchievement ? 0.6 : 0.45})`
+              }}
+            />
+          </>
+        )}
+
+        {/* 封面（2:3 标准比例） */}
+        <div className="relative z-10 h-[84px] w-14 shrink-0 overflow-hidden rounded-xl bg-steam-bg shadow-md shadow-black/20">
+          <CoverImage coverUrl={game.coverUrl} headerImage={game.headerImage} alt={game.name} compactPlaceholder />
         </div>
 
         {/* 信息 */}
-        <div className="flex-1 min-w-0">
-          <h3 className="truncate text-sm font-semibold text-steam-text">{game.name}</h3>
-          <div className="mt-2 flex items-center gap-4 text-xs text-steam-textDim">
-            <span className="flex items-center gap-1">
-              <Clock size={11} className="text-steam-cyan" />
+        <div className="relative z-10 min-w-0 flex-1">
+          <h3 className="truncate text-base font-semibold text-steam-text">{game.name}</h3>
+          <div className="mt-2.5 flex flex-wrap items-center gap-4 text-sm text-steam-textDim">
+            <span className="flex items-center gap-1.5">
+              <Clock size={14} className="text-steam-cyan" />
               <PlaytimeValue minutes={game.playtimeForever} />
             </span>
             {game.playtime2Weeks > 0 && (
-              <span className="flex items-center gap-1 text-steam-accent">
-                <Calendar size={11} />
+              <span className="flex items-center gap-1.5 text-steam-cyan">
+                <Calendar size={14} />
                 <span>近两周</span>
-                <PlaytimeValue minutes={game.playtime2Weeks} label="近两周游玩" />
+                {game.playtime2Weeks < 60 ? (
+                  <span className="font-bold tabular-nums">{game.playtime2Weeks}m</span>
+                ) : (
+                  <PlaytimeValue minutes={game.playtime2Weeks} label="近两周游玩" />
+                )}
               </span>
             )}
           </div>
@@ -154,24 +232,24 @@ export function GameCard({ game, index, viewMode, onSelect, selected, compact = 
         {onSelect && (
           <div
             aria-hidden="true"
-            className={`flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[10px] font-semibold transition-colors ${selected
+            className={`relative z-10 flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition-colors ${selected
               ? 'border-steam-accent bg-steam-accent text-steam-bg'
               : 'border-steam-textMuted/50 bg-steam-bgSoft text-steam-textMuted'
             }`}
           >
-            <Check size={12} strokeWidth={3} className={selected ? 'opacity-100' : 'opacity-0'} />
+            <Check size={13} strokeWidth={3} className={selected ? 'opacity-100' : 'opacity-0'} />
             {selected ? '已选择' : '选择'}
           </div>
         )}
 
-        {/* 成就 */}
+        {/* 成就（增大字号与图标，全成就高亮琥珀金） */}
         {game.achievements && game.achievements.total > 0 && (
-          <div className="hidden shrink-0 items-center gap-1.5 text-xs sm:flex">
-            <Trophy size={12} className={achievementRate === 1 ? 'text-steam-gold' : 'text-steam-textDim'} />
-            <span className="text-steam-textDim">
+          <div className="relative z-10 hidden shrink-0 items-center gap-2 text-base tabular-nums sm:flex">
+            <Trophy size={16} className={isPerfectAchievement ? 'text-steam-gold' : 'text-steam-textDim'} />
+            <span className="font-medium text-steam-textDim">
               {game.achievements.unlocked}/{game.achievements.total}
             </span>
-            <span className="text-steam-accent">
+            <span className={`font-bold ${isPerfectAchievement ? 'text-steam-gold' : 'text-steam-accent'}`}>
               ({Math.round(achievementRate * 100)}%)
             </span>
           </div>
@@ -203,7 +281,7 @@ export function GameCard({ game, index, viewMode, onSelect, selected, compact = 
     >
       {/* 封面图 — Steam library capsule 标准比例为 2:3 (600×900) */}
       <div className="aspect-[2/3] bg-steam-bg relative overflow-hidden">
-        <CoverImage game={game} />
+        <CoverImage coverUrl={game.coverUrl} headerImage={game.headerImage} alt={game.name} />
 
         {onSelect && (
           <div
@@ -225,22 +303,22 @@ export function GameCard({ game, index, viewMode, onSelect, selected, compact = 
         )}
 
         {recentHours > 0 && (
-          <div className="absolute bottom-3 left-3 rounded-md border border-steam-cyan/30 bg-steam-bg/90 px-2 py-1 text-[10px] font-semibold text-steam-cyan backdrop-blur-sm">
-            近两周 {formatHoursValue(game.playtime2Weeks)}h
+          <div className="absolute bottom-3 left-3 rounded-md border border-steam-cyan/30 bg-steam-bg/90 px-2.5 py-1 text-xs font-semibold text-steam-cyan backdrop-blur-sm">
+            近两周 {game.playtime2Weeks < 60 ? `${game.playtime2Weeks}m` : `${formatHoursValue(game.playtime2Weeks)}h`}
           </div>
         )}
       </div>
 
       {/* 信息区 */}
-      <div className={`flex flex-col ${compact ? 'min-h-[108px] p-3' : 'min-h-[142px] p-4'}`}>
-        <h3 className={`${compact ? 'truncate' : 'line-clamp-2 min-h-10'} text-sm font-semibold leading-5 text-steam-text`}>
+      <div className={`flex flex-col ${compact ? 'min-h-[112px] p-3.5' : 'min-h-[152px] p-4'}`}>
+        <h3 className={`${compact ? 'truncate' : 'line-clamp-2 min-h-11'} text-[15px] font-semibold leading-snug text-steam-text`}>
           {game.name}
         </h3>
 
         {game.tags.length > 0 && (
-          <div className={`${compact ? 'mt-1.5' : 'mt-2'} flex min-h-5 items-center gap-1.5 overflow-hidden`}>
+          <div className={`${compact ? 'mt-1.5' : 'mt-2'} flex min-h-6 items-center gap-1.5 overflow-hidden`}>
             {game.tags.slice(0, compact ? 1 : 2).map((tag) => (
-              <span key={tag} className="shrink-0 rounded-md bg-steam-bg px-2 py-0.5 text-[10px] text-steam-textMuted">
+              <span key={tag} className="shrink-0 rounded-md bg-steam-bg px-2 py-0.5 text-xs text-steam-textMuted">
                 {tag}
               </span>
             ))}
@@ -249,8 +327,8 @@ export function GameCard({ game, index, viewMode, onSelect, selected, compact = 
 
         {/* 总时长 */}
         <div className="mt-auto flex items-end justify-between pt-3">
-          <span className="flex items-center gap-1 text-[10px] font-medium tracking-[0.08em] text-steam-textMuted">
-            <Clock size={11} />
+          <span className="flex items-center gap-1 text-xs font-medium tracking-[0.06em] text-steam-textMuted">
+            <Clock size={12} />
             PLAYTIME
           </span>
           <PlaytimeValue minutes={game.playtimeForever} />
@@ -267,11 +345,11 @@ export function GameCard({ game, index, viewMode, onSelect, selected, compact = 
         ) : (
           <div className="mt-3 border-t border-steam-border pt-3">
             <div className="mb-2 flex items-center justify-between">
-              <span className="flex items-center gap-1 text-[10px] text-steam-textMuted">
-                <Trophy size={11} className={achievementRate === 1 ? 'text-steam-gold' : ''} />
+              <span className="flex items-center gap-1 text-xs text-steam-textMuted">
+                <Trophy size={12} className={achievementRate === 1 ? 'text-steam-gold' : ''} />
                 成就
               </span>
-              <span className="text-[10px] font-medium text-steam-textDim">
+              <span className="text-xs font-medium text-steam-textDim tabular-nums">
                 {Math.round(achievementRate * 100)}%
               </span>
             </div>

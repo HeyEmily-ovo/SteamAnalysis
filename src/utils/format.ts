@@ -37,9 +37,9 @@ export function formatDate(timestamp: number): string {
   })
 }
 
-/** 格式化时间戳为相对时间 */
-export function formatRelativeTime(timestamp: number): string {
-  const diff = Date.now() - timestamp * 1000
+/** 格式化毫秒时间戳为相对时间 */
+export function formatRelativeTimeMs(timestampMs: number, now = Date.now()): string {
+  const diff = Math.max(0, now - timestampMs)
   const minutes = Math.floor(diff / 60000)
   const hours = Math.floor(diff / 3600000)
   const days = Math.floor(diff / 86400000)
@@ -50,6 +50,11 @@ export function formatRelativeTime(timestamp: number): string {
   if (days < 30) return `${days} 天前`
   if (days < 365) return `${Math.floor(days / 30)} 个月前`
   return `${Math.floor(days / 365)} 年前`
+}
+
+/** 格式化 Unix 秒时间戳为相对时间 */
+export function formatRelativeTime(timestamp: number, now = Date.now()): string {
+  return formatRelativeTimeMs(timestamp * 1000, now)
 }
 
 /** 格式化百分比 */

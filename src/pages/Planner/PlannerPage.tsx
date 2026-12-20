@@ -2,12 +2,12 @@ import { useState, useMemo } from 'react'
 import { motion, Reorder, AnimatePresence } from 'framer-motion'
 import {
   Plus, Trash2, Target, Clock, CheckCircle2, Circle,
-  Search, Play, X, Square, ListChecks, ArrowRight
+  Search, X, Square, ListChecks, ArrowRight
 } from 'lucide-react'
 import { useLibraryStore, usePlanStore } from '@/stores'
 import { formatPlaytime } from '@/utils'
 import { ProgressBar } from '@/components/ui/ProgressBar'
-import { ConfirmDialog, PageHeader, PageState } from '@/components/ui'
+import { ConfirmDialog, CoverImage, PageHeader, PageState } from '@/components/ui'
 
 export function PlannerPage(): JSX.Element {
   const { plans, addPlan, removePlans, updateTarget, toggleComplete, reorder } = usePlanStore()
@@ -21,20 +21,18 @@ export function PlannerPage(): JSX.Element {
   const [targetError, setTargetError] = useState<string | null>(null)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
 
-  // 可添加的游戏（不在计划中的）
+  // 可添加的游戏（不在计划中的，支持添加尚未游玩的积灰游戏）
   const addableGames = useMemo(() => {
     const planAppIds = new Set(plans.map((p) => p.appId))
     return games
-      .filter((g) => !planAppIds.has(g.appId) && g.playtimeForever > 0)
+      .filter((g) => !planAppIds.has(g.appId))
       .filter((g) => !searchQuery || g.name.toLowerCase().includes(searchQuery.toLowerCase()))
   }, [games, plans, searchQuery])
 
-  // 完成和未完成分别排序
-  const sortedPlans = useMemo(() => {
-    const active = plans.filter((p) => !p.completed)
-    const completed = plans.filter((p) => p.completed)
-    return [...active, ...completed]
-  }, [plans])
+  // 进行中与已完成分开，避免拖拽排序与强制置底冲突
+  const activePlans = useMemo(() => plans.filter((p) => !p.completed), [plans])
+  const completedPlans = useMemo(() => plans.filter((p) => p.completed), [plans])
+  const sortedPlans = useMemo(() => [...activePlans, ...completedPlans], [activePlans, completedPlans])
 
   const planSummary = useMemo(() => {
     const currentMinutesByAppId = new Map(games.map((game) => [game.appId, game.playtimeForever]))
@@ -65,7 +63,8 @@ export function PlannerPage(): JSX.Element {
 
   const handleStartEditTarget = (id: string, current: number): void => {
     setEditingTarget(id)
-    setTargetInput(String(Math.floor(current / 60)))
+    const hours = Math.round((current / 60) * 10) / 10
+    setTargetInput(String(hours))
     setTargetError(null)
   }
 
@@ -75,7 +74,8 @@ export function PlannerPage(): JSX.Element {
       setTargetError('请输入 0 到 99999 之间的有效小时数。')
       return
     }
-    updateTarget(id, Math.round(hours * 60))
+    const minutes = Math.max(1, Math.round(hours * 60))
+    updateTarget(id, minutes)
     setTargetError(null)
     setEditingTarget(null)
   }
@@ -93,8 +93,8 @@ export function PlannerPage(): JSX.Element {
     setShowDeleteConfirm(false)
   }
 
-  const handleReorder = (reordered: typeof plans): void => {
-    reorder(reordered.map((p) => p.id))
+  const handleReorderActive = (reorderedActive: typeof plans): void => {
+    reorder([...reorderedActive.map((p) => p.id), ...completedPlans.map((p) => p.id)])
   }
 
   // 空状态
@@ -212,12 +212,13 @@ export function PlannerPage(): JSX.Element {
                       aria-label={`添加 ${game.name} 到计划`}
                       className="flex w-full items-center gap-3 rounded-xl border border-transparent p-2 text-left transition-colors hover:border-steam-border hover:bg-steam-card"
                     >
-                      <div className="h-12 w-8 shrink-0 overflow-hidden rounded-md bg-steam-bg">
-                        {game.coverUrl ? (
-                          <img src={game.coverUrl} alt="" className="w-full h-full object-cover" />
-                        ) : (
-                          <Play size={14} className="w-full h-full text-steam-textDim p-2" />
-                        )}
+                      <div className="relative h-12 w-8 shrink-0 overflow-hidden rounded-md bg-steam-bg">
+                        <CoverImage
+                          coverUrl={game.coverUrl}
+                          headerImage={game.headerImage}
+                          alt={game.name}
+                          compactPlaceholder
+                        />
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm text-steam-text truncate">{game.name}</p>
@@ -233,15 +234,15 @@ export function PlannerPage(): JSX.Element {
         )}
       </AnimatePresence>
 
-      {/* 计划列表 — 拖拽排序 */}
-      {plans.length > 0 && (
+      {/* 进行中计划 — 拖拽排序 */}
+      {activePlans.length > 0 && (
         <Reorder.Group
           axis="y"
-          values={sortedPlans}
-          onReorder={handleReorder}
+          values={activePlans}
+          onReorder={handleReorderActive}
           className="space-y-3"
         >
-          {sortedPlans.map((plan) => {
+          {activePlans.map((plan) => {
             const game = games.find((g) => g.appId === plan.appId)
             const currentMinutes = game?.playtimeForever ?? plan.startMinutes
             const progress = Math.max(0, currentMinutes - plan.startMinutes)
@@ -262,38 +263,34 @@ export function PlannerPage(): JSX.Element {
                   initial={{ opacity: 0, x: -20 }}
                   animate={{ opacity: 1, x: 0 }}
                   className={`
-                    rounded-[20px] border bg-steam-card p-5 transition-all
-                    ${plan.completed ? 'border-steam-green/30 opacity-70' : 'border-steam-border'}
+                    rounded-[20px] border border-steam-border bg-steam-card p-5 transition-all
                     ${selectedIds.has(plan.id) ? 'ring-2 ring-steam-accent' : ''}
-                    ${targetMet && !plan.completed ? 'ring-1 ring-steam-warning/30' : ''}
+                    ${targetMet ? 'ring-1 ring-steam-warning/30' : ''}
                   `}
                 >
                   <div className="flex items-center gap-4">
                     {/* 勾选 */}
                     <button
                       onClick={() => toggleComplete(plan.id)}
-                      aria-label={plan.completed ? `将 ${plan.gameName} 标记为未完成` : `将 ${plan.gameName} 标记为完成`}
-                      className={`shrink-0 transition-all ${plan.completed ? 'text-steam-green' : 'text-steam-textDim hover:text-steam-green'}`}
+                      aria-label={`将 ${plan.gameName} 标记为完成`}
+                      className="shrink-0 text-steam-textDim transition-all hover:text-steam-green"
                     >
-                      {plan.completed ? (
-                        <CheckCircle2 size={22} className="check-pop" />
-                      ) : (
-                        <Circle size={22} />
-                      )}
+                      <Circle size={22} />
                     </button>
 
                     {/* 游戏封面 */}
-                    <div className="h-20 w-14 shrink-0 overflow-hidden rounded-xl bg-steam-bg">
-                      {plan.coverUrl ? (
-                        <img src={plan.coverUrl} alt="" className="w-full h-full object-cover" />
-                      ) : (
-                        <Play size={20} className="w-full h-full text-steam-textDim p-3" />
-                      )}
+                    <div className="relative h-20 w-14 shrink-0 overflow-hidden rounded-xl bg-steam-bg">
+                      <CoverImage
+                        coverUrl={game?.coverUrl || plan.coverUrl}
+                        headerImage={game?.headerImage}
+                        alt={plan.gameName}
+                        compactPlaceholder
+                      />
                     </div>
 
                     {/* 游戏信息 */}
                     <div className="flex-1 min-w-0">
-                      <h3 className={`truncate text-base font-medium ${plan.completed ? 'text-steam-textDim line-through' : 'text-steam-text'}`}>
+                      <h3 className="truncate text-base font-medium text-steam-text">
                         {plan.gameName}
                       </h3>
                       <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-steam-textDim">
@@ -313,11 +310,7 @@ export function PlannerPage(): JSX.Element {
                           value={Math.min(progress, plan.targetMinutes)}
                           max={plan.targetMinutes}
                           size="sm"
-                          color={
-                            plan.completed ? 'bg-steam-green' :
-                            targetMet ? 'bg-steam-warning' :
-                            'bg-steam-accent'
-                          }
+                          color={targetMet ? 'bg-steam-warning' : 'bg-steam-accent'}
                           showLabel={false}
                         />
                       </div>
@@ -334,17 +327,25 @@ export function PlannerPage(): JSX.Element {
                               setTargetInput(e.target.value)
                               if (targetError) setTargetError(null)
                             }}
-                            onKeyDown={(e) => e.key === 'Enter' && handleSaveTarget(plan.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveTarget(plan.id)
+                              if (e.key === 'Escape') {
+                                setEditingTarget(null)
+                                setTargetError(null)
+                              }
+                            }}
                             aria-label={`${plan.gameName} 的目标小时数`}
                             aria-invalid={!!targetError}
                             aria-describedby={targetError ? `target-error-${plan.id}` : undefined}
                             className="w-16 rounded-lg border border-steam-accent bg-steam-bg px-2 py-1 text-xs text-steam-text focus:outline-none"
-                            min="1"
+                            min="0.1"
+                            step="0.5"
                             max="99999"
                             autoFocus
                           />
                           <span className="text-xs text-steam-textDim">小时</span>
                           <button
+                            type="button"
                             onClick={() => handleSaveTarget(plan.id)}
                             className="text-xs text-steam-accent hover:underline px-1"
                           >
@@ -358,6 +359,7 @@ export function PlannerPage(): JSX.Element {
                         </div>
                       ) : (
                         <button
+                          type="button"
                           onClick={() => handleStartEditTarget(plan.id, plan.targetMinutes)}
                           className="rounded-lg px-2 py-1 text-xs text-steam-textDim transition-colors hover:bg-steam-cardHover hover:text-steam-accent"
                           title="编辑目标"
@@ -368,6 +370,7 @@ export function PlannerPage(): JSX.Element {
 
                       {/* 选择勾选框 */}
                       <button
+                        type="button"
                         onClick={() => toggleSelect(plan.id)}
                         aria-label={selectedIds.has(plan.id) ? `取消选择 ${plan.gameName}` : `选择 ${plan.gameName}`}
                         className={`p-1.5 rounded-lg transition-colors ${
@@ -389,6 +392,143 @@ export function PlannerPage(): JSX.Element {
             )
           })}
         </Reorder.Group>
+      )}
+
+      {/* 已完成计划 */}
+      {completedPlans.length > 0 && (
+        <div className={activePlans.length > 0 ? 'mt-5 space-y-3' : 'space-y-3'}>
+          {completedPlans.map((plan) => {
+            const game = games.find((g) => g.appId === plan.appId)
+            const currentMinutes = game?.playtimeForever ?? plan.startMinutes
+            const progress = Math.max(0, currentMinutes - plan.startMinutes)
+
+            return (
+              <motion.div
+                key={plan.id}
+                layout
+                initial={{ opacity: 0, x: -20 }}
+                animate={{ opacity: 1, x: 0 }}
+                className={`
+                  rounded-[20px] border border-steam-green/30 bg-steam-card p-5 opacity-70 transition-all
+                  ${selectedIds.has(plan.id) ? 'ring-2 ring-steam-accent' : ''}
+                `}
+              >
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => toggleComplete(plan.id)}
+                    aria-label={`将 ${plan.gameName} 标记为未完成`}
+                    className="shrink-0 text-steam-green transition-all"
+                  >
+                    <CheckCircle2 size={22} className="check-pop" />
+                  </button>
+
+                  <div className="relative h-20 w-14 shrink-0 overflow-hidden rounded-xl bg-steam-bg">
+                    <CoverImage
+                      coverUrl={game?.coverUrl || plan.coverUrl}
+                      headerImage={game?.headerImage}
+                      alt={plan.gameName}
+                      compactPlaceholder
+                    />
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <h3 className="truncate text-base font-medium text-steam-textDim line-through">
+                      {plan.gameName}
+                    </h3>
+                    <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-steam-textDim">
+                      <span className="flex items-center gap-1">
+                        <Clock size={11} className="text-steam-cyan" />
+                        当前: {formatPlaytime(currentMinutes)}
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <Target size={11} className="text-steam-accent" />
+                        目标: {formatPlaytime(plan.targetMinutes)}
+                      </span>
+                    </div>
+                    <div className="mt-3">
+                      <ProgressBar
+                        value={Math.min(progress, plan.targetMinutes)}
+                        max={plan.targetMinutes}
+                        size="sm"
+                        color="bg-steam-green"
+                        showLabel={false}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    {editingTarget === plan.id ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          value={targetInput}
+                          onChange={(e) => {
+                            setTargetInput(e.target.value)
+                            if (targetError) setTargetError(null)
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveTarget(plan.id)
+                            if (e.key === 'Escape') {
+                              setEditingTarget(null)
+                              setTargetError(null)
+                            }
+                          }}
+                          aria-label={`${plan.gameName} 的目标小时数`}
+                          aria-invalid={!!targetError}
+                          aria-describedby={targetError ? `target-error-${plan.id}` : undefined}
+                          className="w-16 rounded-lg border border-steam-accent bg-steam-bg px-2 py-1 text-xs text-steam-text focus:outline-none"
+                          min="0.1"
+                          step="0.5"
+                          max="99999"
+                          autoFocus
+                        />
+                        <span className="text-xs text-steam-textDim">小时</span>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveTarget(plan.id)}
+                          className="text-xs text-steam-accent hover:underline px-1"
+                        >
+                          确定
+                        </button>
+                        {targetError ? (
+                          <p id={`target-error-${plan.id}`} role="alert" className="max-w-36 text-[10px] leading-4 text-steam-danger">
+                            {targetError}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditTarget(plan.id, plan.targetMinutes)}
+                        className="rounded-lg px-2 py-1 text-xs text-steam-textDim transition-colors hover:bg-steam-cardHover hover:text-steam-accent"
+                        title="编辑目标"
+                      >
+                        目标: {formatPlaytime(plan.targetMinutes)}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => toggleSelect(plan.id)}
+                      aria-label={selectedIds.has(plan.id) ? `取消选择 ${plan.gameName}` : `选择 ${plan.gameName}`}
+                      className={`p-1.5 rounded-lg transition-colors ${
+                        selectedIds.has(plan.id)
+                          ? 'bg-steam-accent/20 text-steam-accent'
+                          : 'text-steam-textDim hover:bg-steam-bg'
+                      }`}
+                    >
+                      {selectedIds.has(plan.id) ? (
+                        <CheckCircle2 size={16} />
+                      ) : (
+                        <Square size={16} />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            )
+          })}
+        </div>
       )}
         </section>
 

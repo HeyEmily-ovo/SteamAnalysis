@@ -36,12 +36,12 @@ export function Sidebar(): JSX.Element {
       <div className="mb-4 flex h-12 items-center gap-3 px-1">
         <img src={appIcon} alt="Steam Analysis" className="h-10 w-10 rounded-xl object-cover shadow-lg shadow-black/20" />
         <div>
-          <p className="text-[13px] font-medium leading-4 tracking-[0.04em] text-steam-text">STEAM</p>
-          <p className="mt-1 text-[11px] tracking-[0.08em] text-steam-textMuted">ANALYSIS</p>
+          <p className="text-sm font-semibold leading-4 tracking-[0.04em] text-steam-text">STEAM</p>
+          <p className="mt-1 text-xs tracking-[0.08em] text-steam-textMuted">ANALYSIS</p>
         </div>
       </div>
 
-      <p className="px-2 pb-3 text-[10px] font-medium tracking-[0.06em] text-steam-textMuted">PERSONAL ARCHIVE</p>
+      <p className="px-2 pb-3 text-[11px] font-medium tracking-[0.06em] text-steam-textMuted">PERSONAL ARCHIVE</p>
       <nav className="flex min-h-0 flex-1 flex-col justify-center gap-[clamp(0.35rem,1.8vh,1rem)] py-3">
         {NAV_ITEMS.map(({ to, icon: Icon, label }) => {
           const isActive = location.pathname === to
@@ -101,15 +101,15 @@ export function Sidebar(): JSX.Element {
             </div>
           )}
           <div className="min-w-0">
-            <p className="truncate text-xs font-medium text-steam-text">
+            <p className="truncate text-sm font-medium text-steam-text">
               {playerSummary?.personaName || '尚未载入玩家'}
             </p>
-            <p className="mt-1 truncate text-[10px] text-steam-textMuted">
+            <p className="mt-1 truncate text-xs text-steam-textMuted">
               {totalHours}h · {lastUpdated ? '档案已同步' : '等待首次同步'}
             </p>
           </div>
         </div>
-        <div className="mt-3 flex items-center gap-2 border-t border-steam-border pt-2 text-[10px] text-steam-textMuted">
+        <div className="mt-3 flex items-center gap-2 border-t border-steam-border pt-2 text-xs text-steam-textMuted">
           <span className="h-1.5 w-1.5 rounded-full bg-steam-green" />
           本地快照 · 后台校验
         </div>

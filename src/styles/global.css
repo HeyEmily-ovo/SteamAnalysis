@@ -44,7 +44,23 @@ html:not(.dark) {
   --color-warning: 178 106 0;
 }
 
-/* ===== 基础样式 ===== */
+/* ===== 基础样式与响应式字号 ===== */
+html {
+  font-size: 16px;
+}
+
+@media (min-width: 1280px) {
+  html {
+    font-size: 17px;
+  }
+}
+
+@media (min-width: 1920px) {
+  html {
+    font-size: 18px;
+  }
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -69,7 +85,7 @@ input {
 button:focus-visible,
 input:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid rgb(var(--color-accent));
   outline-offset: 2px;
 }
 

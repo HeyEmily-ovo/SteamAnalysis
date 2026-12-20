@@ -39,15 +39,15 @@ export const useSettingsStore = create<SettingsState>()(
 
       setApiKey: (key) => {
         set({ apiKey: key })
-        // 自动检查是否已配置完整
+        // 自动检查是否已配置完整（忽略纯空白字符）
         const state = get()
-        set({ isConfigured: !!(key && state.steamId) })
+        set({ isConfigured: !!(key.trim() && state.steamId.trim()) })
       },
 
       setSteamId: (id) => {
         set({ steamId: id })
         const state = get()
-        set({ isConfigured: !!(state.apiKey && id) })
+        set({ isConfigured: !!(state.apiKey.trim() && id.trim()) })
       },
 
       setTheme: (theme) => set({ theme }),

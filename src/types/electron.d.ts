@@ -14,9 +14,7 @@ export interface ElectronAPI {
   close: () => Promise<void>
   isMaximized: () => Promise<boolean>
   onMaximizeChange: (callback: (maximized: boolean) => void) => () => void
-  send: (channel: string, ...args: unknown[]) => void
-  invoke: (channel: string, ...args: unknown[]) => Promise<unknown>
-  on: (channel: string, callback: (...args: unknown[]) => void) => () => void
+  invoke: (channel: 'log' | 'proxy:get' | 'proxy:set' | 'proxy:clear', ...args: unknown[]) => Promise<unknown>
 
   /** 通过 Electron 主进程 Chromium 网络栈发起请求（代理透传） */
   steamFetch: (url: string, options?: {

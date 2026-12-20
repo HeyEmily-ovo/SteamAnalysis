@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+const ALLOWED_INVOKE_CHANNELS = new Set(['log', 'proxy:get', 'proxy:set', 'proxy:clear'])
+
 contextBridge.exposeInMainWorld('electronAPI', {
   // 窗口控制
   minimize: () => ipcRenderer.invoke('window:minimize'),
@@ -12,13 +14,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('window:maximizeChange', listener)
   },
 
-  // 通用 IPC
-  send: (channel: string, ...args: unknown[]) => ipcRenderer.send(channel, ...args),
-  invoke: (channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args),
-  on: (channel: string, callback: (...args: unknown[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, ...args: unknown[]): void => callback(...args)
-    ipcRenderer.on(channel, listener)
-    return () => ipcRenderer.removeListener(channel, listener)
+  // 白名单 IPC（禁止渲染进程调用任意未授权通道）
+  invoke: (channel: string, ...args: unknown[]) => {
+    if (!ALLOWED_INVOKE_CHANNELS.has(channel)) {
+      return Promise.reject(new Error(`不允许调用未授权 IPC 通道: ${channel}`))
+    }
+    return ipcRenderer.invoke(channel, ...args)
   },
 
   // Steam 网络请求（通过主进程 Chromium 网络栈，代理正确透传）

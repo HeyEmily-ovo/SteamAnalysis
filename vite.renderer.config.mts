@@ -8,12 +8,12 @@ const rootDir = dirname(fileURLToPath(import.meta.url))
 export default defineConfig({
   plugins: [react()],
   optimizeDeps: {
-    entries: [resolve(rootDir, 'index.html')]
+    entries: [resolve(rootDir, 'index.html'), 'src/pages/**/*.tsx']
   },
   resolve: {
     alias: {
       '@': resolve(rootDir, 'src'),
-      '@assets': resolve(rootDir, 'assets')
+      '@assets': resolve(rootDir, 'src/assets')
     }
   }
 })

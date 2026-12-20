@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Minus, Copy, X, Maximize2, RefreshCw } from 'lucide-react'
 import { useLibraryStore } from '@/stores'
+import { formatRelativeTimeMs } from '@/utils'
 
 interface TitleBarProps {
   isMaximized: boolean
@@ -48,7 +49,7 @@ export function TitleBar({ isMaximized: externalMax }: TitleBarProps): JSX.Eleme
     <header className="drag-region flex h-16 shrink-0 items-center border-b border-steam-border bg-steam-bg px-8">
       <div className="flex min-w-0 items-center gap-8">
         <h1 className="text-lg font-semibold text-steam-text">{routeLabel}</h1>
-        <p className="hidden text-xs text-steam-textMuted sm:block">个人档案 / {routeLabel}</p>
+        <p className="hidden text-sm text-steam-textMuted sm:block">个人档案 / {routeLabel}</p>
       </div>
 
       <div className="ml-auto flex min-w-0 items-center gap-3">
@@ -57,7 +58,7 @@ export function TitleBar({ isMaximized: externalMax }: TitleBarProps): JSX.Eleme
           onClick={() => void refreshLibrary()}
           disabled={loading || (syncing && syncStage === 'core') || games.length === 0}
           aria-label="刷新游戏库数据"
-          className="no-drag hidden h-9 items-center gap-2 rounded-xl border border-steam-border bg-steam-card px-4 text-[11px] text-steam-textDim transition-colors enabled:hover:border-steam-accent/40 enabled:hover:text-steam-text disabled:cursor-default lg:flex"
+          className="no-drag hidden h-9 items-center gap-2 rounded-xl border border-steam-border bg-steam-card px-4 text-xs text-steam-textDim transition-colors enabled:hover:border-steam-accent/40 enabled:hover:text-steam-text disabled:cursor-default lg:flex"
         >
           <span className={`h-1.5 w-1.5 rounded-full ${lastUpdated ? 'bg-steam-green' : 'bg-steam-textMuted'}`} />
           {loading || syncStage === 'core'
@@ -66,7 +67,12 @@ export function TitleBar({ isMaximized: externalMax }: TitleBarProps): JSX.Eleme
               ? `资料 ${syncProgress.metadata.completed}/${syncProgress.metadata.total}`
               : syncing && syncStage === 'achievements'
                 ? `成就 ${syncProgress.achievements.completed}/${syncProgress.achievements.total}`
-                : lastUpdated ? '刚刚同步' : '等待同步'}
+                : lastUpdated
+                  ? (() => {
+                    const rel = formatRelativeTimeMs(lastUpdated)
+                    return rel === '刚刚' ? '刚刚同步' : `同步于 ${rel}`
+                  })()
+                  : '等待同步'}
           <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} aria-hidden="true" />
         </button>
 
@@ -79,7 +85,7 @@ export function TitleBar({ isMaximized: externalMax }: TitleBarProps): JSX.Eleme
             </div>
           )}
           <div className="hidden min-w-0 sm:block">
-            <p className="max-w-32 truncate text-xs font-medium text-steam-text">
+            <p className="max-w-36 truncate text-sm font-medium text-steam-text">
               {playerSummary?.personaName || '尚未载入玩家'}
             </p>
           </div>

@@ -12,6 +12,7 @@ import type {
   SyncCounter
 } from '@/types'
 import { useSettingsStore } from './settings-store'
+import { usePlanStore } from './plan-store'
 
 interface LibraryPerformanceMetrics {
   snapshotReadyMs: number | null
@@ -61,6 +62,7 @@ const emptyMetrics = (): LibraryPerformanceMetrics => ({
 let activeRunId = 0
 let activeController: AbortController | null = null
 let activeSyncPromise: Promise<void> | null = null
+let loadedSteamId: string | null = null
 
 function createLibraryError(code: LibraryErrorCode, message?: string): LibraryErrorState {
   return { code, message }
@@ -146,7 +148,7 @@ async function restoreSnapshot(
   const appIds = snapshot.games.map(game => game.appId)
   const [metaLookups, achievementLookups] = await Promise.all([
     Cache.getCachedGameMetaBatch(appIds),
-    Cache.getCachedAchievementsBatch(appIds)
+    Cache.getCachedAchievementsBatch(snapshot.steamId, appIds)
   ])
 
   return snapshot.games.map(core => {
@@ -188,6 +190,8 @@ async function runExtensionSync(
       .filter((game, index) => game.playtime2Weeks > 0 || index < 20)
       .map(game => game.appId)
   )
+
+  let metadataFinished = false
 
   const syncMetadata = async (): Promise<void> => {
     const lookups = await Cache.getCachedGameMetaBatch(metadataGames.map(game => game.appId))
@@ -271,6 +275,7 @@ async function runExtensionSync(
         progressText: `正在更新游戏资料 ${completed} / ${queued.length}`
       })
     }
+    metadataFinished = true
     if (isCurrent(runId, signal)) {
       set({ performanceMetrics: { ...get().performanceMetrics, metadataCompleteMs: elapsed(startedAt) } })
     }
@@ -278,6 +283,7 @@ async function runExtensionSync(
 
   const syncAchievements = async (): Promise<void> => {
     const lookups = await Cache.getCachedAchievementsBatch(
+      steamId,
       achievementGames.map(game => game.appId),
       activeAchievementIds
     )
@@ -330,8 +336,8 @@ async function runExtensionSync(
       }
 
       const [writeFailures] = await Promise.all([
-        valid.length > 0 ? Cache.cacheAchievementsBatch(valid) : Promise.resolve([]),
-        ...negative.map(appId => Cache.cacheAchievementsNegative(appId))
+        valid.length > 0 ? Cache.cacheAchievementsBatch(steamId, valid) : Promise.resolve([]),
+        ...negative.map(appId => Cache.cacheAchievementsNegative(steamId, appId))
       ])
       failed += writeFailures.length
       const patches = new Map(valid.map(item => [item.appId, item.data]))
@@ -343,12 +349,11 @@ async function runExtensionSync(
         })
       }
       completed += results.length
-      const metadataDone = get().syncProgress.metadata.completed >= get().syncProgress.metadata.total
       set({
-        syncStage: metadataDone ? 'achievements' : get().syncStage,
+        syncStage: metadataFinished ? 'achievements' : get().syncStage,
         syncProgress: { ...get().syncProgress, achievements: { completed, total: queued.length, failed } },
-        progress: metadataDone && queued.length > 0 ? 75 + Math.round((completed / queued.length) * 25) : get().progress,
-        progressText: metadataDone ? `正在同步成就 ${completed} / ${queued.length}` : get().progressText
+        progress: metadataFinished && queued.length > 0 ? 75 + Math.round((completed / queued.length) * 25) : get().progress,
+        progressText: metadataFinished ? `正在同步成就 ${completed} / ${queued.length}` : get().progressText
       })
     }
     if (isCurrent(runId, signal)) {
@@ -398,8 +403,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   performanceMetrics: emptyMetrics(),
 
   loadLibrary: async () => {
-    const { apiKey, steamId } = useSettingsStore.getState()
-    if (!apiKey || !steamId) {
+    const rawSettings = useSettingsStore.getState()
+    const apiKey = rawSettings.apiKey.trim()
+    const rawSteamId = rawSettings.steamId.trim()
+    if (!apiKey || !rawSteamId) {
       set({ error: createLibraryError('not_configured', '请先在设置中配置 Steam API Key 和 SteamID') })
       return
     }
@@ -409,7 +416,12 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     activeController = controller
     const runId = ++activeRunId
     const startedAt = performance.now()
-    const hadExistingGames = get().games.length > 0
+    const switchedAccount = loadedSteamId !== null && loadedSteamId !== rawSteamId
+    if (switchedAccount) {
+      loadedSteamId = null
+      set({ games: [], playerSummary: null, lastUpdated: null })
+    }
+    const hadExistingGames = !switchedAccount && get().games.length > 0
     activeSyncPromise = null
 
     set({
@@ -432,10 +444,11 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
       SteamAPI.resetSteamRequestMetrics()
 
       if (!hadExistingGames) {
-        const snapshot = await Cache.getLibrarySnapshot(steamId)
+        const snapshot = await Cache.getLibrarySnapshot(rawSteamId)
         if (snapshot && isCurrent(runId, controller.signal)) {
           const games = await restoreSnapshot(snapshot, Cache)
           if (isCurrent(runId, controller.signal)) {
+            loadedSteamId = snapshot.steamId
             set({
               games,
               playerSummary: snapshot.playerSummary,
@@ -449,9 +462,37 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
         }
       }
 
+      // 将自定义 URL 或 STEAM_0:X:Y 解析为 17 位 SteamID64
+      let resolvedSteamId = rawSteamId
+      if (!/^\d{17}$/.test(rawSteamId) && typeof SteamAPI.resolveSteamId === 'function') {
+        resolvedSteamId = await SteamAPI.resolveSteamId(apiKey, rawSteamId, {
+          signal: controller.signal,
+          priority: 'high'
+        })
+        if (!isCurrent(runId, controller.signal)) return
+        if (resolvedSteamId !== rawSteamId && get().games.length === 0) {
+          const resolvedSnapshot = await Cache.getLibrarySnapshot(resolvedSteamId)
+          if (resolvedSnapshot && isCurrent(runId, controller.signal)) {
+            const restored = await restoreSnapshot(resolvedSnapshot, Cache)
+            if (isCurrent(runId, controller.signal)) {
+              loadedSteamId = resolvedSnapshot.steamId
+              set({
+                games: restored,
+                playerSummary: resolvedSnapshot.playerSummary,
+                lastUpdated: resolvedSnapshot.cachedAt,
+                loading: false,
+                progress: 10,
+                progressText: '已恢复本地快照，正在后台校验...',
+                performanceMetrics: { ...get().performanceMetrics, snapshotReadyMs: elapsed(startedAt) }
+              })
+            }
+          }
+        }
+      }
+
       const [summaryResult, gamesResult] = await Promise.allSettled([
-        SteamAPI.getPlayerSummaries(apiKey, [steamId], { signal: controller.signal, priority: 'high' }),
-        SteamAPI.getOwnedGames(apiKey, steamId, true, true, { signal: controller.signal, priority: 'high' })
+        SteamAPI.getPlayerSummaries(apiKey, [resolvedSteamId], { signal: controller.signal, priority: 'high' }),
+        SteamAPI.getOwnedGames(apiKey, resolvedSteamId, true, true, { signal: controller.signal, priority: 'high' })
       ])
       if (!isCurrent(runId, controller.signal)) return
 
@@ -476,7 +517,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
       }
 
       const summary = summaryResult.status === 'fulfilled' ? summaryResult.value[0] || null : get().playerSummary
-      const games = mergeCoreWithExisting(gamesResult.value, get().games)
+      const sameAccountExisting = (loadedSteamId === null || loadedSteamId === resolvedSteamId) ? get().games : []
+      const games = mergeCoreWithExisting(gamesResult.value, sameAccountExisting)
+      loadedSteamId = resolvedSteamId
       set({
         games,
         playerSummary: summary,
@@ -486,8 +529,14 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
         performanceMetrics: { ...get().performanceMetrics, coreReadyMs: elapsed(startedAt) }
       })
 
+      // 自动检查游戏计划是否达标
+      const { checkCompletion } = usePlanStore.getState()
+      for (const game of games) {
+        checkCompletion(game.appId, game.playtimeForever)
+      }
+
       const saved = await Cache.saveLibrarySnapshot({
-        steamId,
+        steamId: resolvedSteamId,
         playerSummary: summary,
         games: games.map(gameToCore)
       })
@@ -499,7 +548,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
         controller.signal,
         startedAt,
         apiKey,
-        steamId,
+        resolvedSteamId,
         SteamAPI,
         Cache,
         set,
@@ -535,6 +584,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     activeController = null
     activeRunId += 1
     activeSyncPromise = null
+    loadedSteamId = null
     set({
       games: [],
       playerSummary: null,

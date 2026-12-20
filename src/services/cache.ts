@@ -15,6 +15,7 @@ export interface CachedGameMeta {
 }
 
 export interface CachedAchievements {
+  steamId: string
   appId: number
   data: GameAchievementInfo | null
   cachedAt: number
@@ -30,7 +31,7 @@ export type CacheLookup<T> =
 
 class SteamCacheDB extends Dexie {
   gameMeta!: Table<CachedGameMeta, number>
-  achievements!: Table<CachedAchievements, number>
+  playerAchievements!: Table<CachedAchievements, [string, number]>
   librarySnapshots!: Table<CachedLibrarySnapshot, string>
 
   constructor() {
@@ -42,6 +43,12 @@ class SteamCacheDB extends Dexie {
     this.version(4).stores({
       gameMeta: 'appId',
       achievements: 'appId',
+      librarySnapshots: 'steamId'
+    })
+    this.version(5).stores({
+      gameMeta: 'appId',
+      achievements: null,
+      playerAchievements: '[steamId+appId], steamId',
       librarySnapshots: 'steamId'
     })
   }
@@ -96,11 +103,13 @@ export async function getCachedGameMetaBatch(
 }
 
 export async function getCachedAchievementsBatch(
+  steamId: string,
   appIds: number[],
   activeAppIds: ReadonlySet<number> = new Set(),
   now = Date.now()
 ): Promise<Map<number, CacheLookup<CachedAchievements>>> {
-  const values = await db.achievements.bulkGet(appIds)
+  const keys = appIds.map(appId => [steamId, appId] as [string, number])
+  const values = await db.playerAchievements.bulkGet(keys)
   return new Map(appIds.map((appId, index) => [
     appId,
     classify(values[index], activeAppIds.has(appId) ? ACTIVE_ACHIEVEMENT_TTL : INACTIVE_ACHIEVEMENT_TTL, now)
@@ -141,38 +150,39 @@ export async function cacheGameMetaNegative(appId: number): Promise<void> {
   })
 }
 
-export async function getCachedAchievements(appId: number): Promise<GameAchievementInfo | null> {
-  const lookup = (await getCachedAchievementsBatch([appId])).get(appId)
+export async function getCachedAchievements(steamId: string, appId: number): Promise<GameAchievementInfo | null> {
+  const lookup = (await getCachedAchievementsBatch(steamId, [appId])).get(appId)
   return lookup?.status === 'fresh' || lookup?.status === 'stale' ? lookup.data.data : null
 }
 
-export async function cacheAchievements(appId: number, data: GameAchievementInfo): Promise<void> {
-  await db.achievements.put({ appId, data, cachedAt: Date.now() })
+export async function cacheAchievements(steamId: string, appId: number, data: GameAchievementInfo): Promise<void> {
+  await db.playerAchievements.put({ steamId, appId, data, cachedAt: Date.now() })
 }
 
 export async function cacheAchievementsBatch(
+  steamId: string,
   items: Array<{ appId: number; data: GameAchievementInfo }>
 ): Promise<number[]> {
   const cachedAt = Date.now()
-  const values = items.map(({ appId, data }) => ({ appId, data, cachedAt }))
+  const values = items.map(({ appId, data }) => ({ steamId, appId, data, cachedAt }))
   try {
-    await db.achievements.bulkPut(values)
+    await db.playerAchievements.bulkPut(values)
     return []
   } catch {
-    const results = await Promise.allSettled(values.map(value => db.achievements.put(value)))
+    const results = await Promise.allSettled(values.map(value => db.playerAchievements.put(value)))
     return items.filter((_, index) => results[index].status === 'rejected').map(item => item.appId)
   }
 }
 
-export async function cacheAchievementsNegative(appId: number): Promise<void> {
+export async function cacheAchievementsNegative(steamId: string, appId: number): Promise<void> {
   const now = Date.now()
-  await db.achievements.put({
-    appId, data: null, cachedAt: now, negative: true, retryAfter: now + ACHIEVEMENT_NEGATIVE_TTL
+  await db.playerAchievements.put({
+    steamId, appId, data: null, cachedAt: now, negative: true, retryAfter: now + ACHIEVEMENT_NEGATIVE_TTL
   })
 }
 
 export async function clearAllCache(): Promise<void> {
-  await Promise.all([db.gameMeta.clear(), db.achievements.clear(), db.librarySnapshots.clear()])
+  await Promise.all([db.gameMeta.clear(), db.playerAchievements.clear(), db.librarySnapshots.clear()])
 }
 
 export async function clearAllData(): Promise<void> {
@@ -190,7 +200,7 @@ export async function getCacheInfo(): Promise<{
   snapshotCount: number
 }> {
   const [gameMetaCount, achievementCount, snapshotCount] = await Promise.all([
-    db.gameMeta.count(), db.achievements.count(), db.librarySnapshots.count()
+    db.gameMeta.count(), db.playerAchievements.count(), db.librarySnapshots.count()
   ])
   return { gameMetaCount, achievementCount, snapshotCount }
 }

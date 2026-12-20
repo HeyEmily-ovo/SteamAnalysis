@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const schedulerMocks = vi.hoisted(() => ({
-  schedule: vi.fn(async ({ task }: { task: () => Promise<unknown> }) => task()),
+  schedule: vi.fn(async ({ task }: { key?: string; task: () => Promise<unknown> }) => task()),
   pause: vi.fn(),
   reset: vi.fn()
 }))
@@ -12,10 +12,12 @@ vi.mock('./steam-request-scheduler', () => ({
 
 import {
   getOwnedGames,
+  getPlayerAchievements,
   getPlayerSummaries,
   getStoreAppDetails,
   getSteamRequestMetrics,
-  resetSteamRequestMetrics
+  resetSteamRequestMetrics,
+  resolveSteamId
 } from './steam-api'
 
 const steamFetch = vi.fn()
@@ -133,5 +135,57 @@ describe('Steam API 请求契约', () => {
     steamFetch.mockReset().mockResolvedValue(response(null, 403))
     await expect(getPlayerSummaries('bad-key', ['mock-id'])).rejects.toThrow('403')
     expect(steamFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('Store 封面推导支持带查询参数与哈希路径的 header_image', async () => {
+    steamFetch.mockResolvedValue(response({
+      '730': {
+        success: true,
+        data: {
+          header_image: 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/730/abc123/header.jpg?t=1719426374',
+          genres: [{ description: 'Action' }],
+          categories: []
+        }
+      }
+    }))
+
+    const details = await getStoreAppDetails(730)
+    expect(details?.coverUrl).toBe('https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/730/library_600x900_2x.jpg')
+  })
+
+  it('resolveSteamId 支持 17 位 ID、个人主页链接、STEAM_0 与自定义 URL，并拒绝非法格式', async () => {
+    await expect(resolveSteamId('k', ' 76561198000000000 ')).resolves.toBe('76561198000000000')
+    await expect(resolveSteamId('k', 'https://steamcommunity.com/profiles/76561198000000000/')).resolves.toBe('76561198000000000')
+    await expect(resolveSteamId('k', 'STEAM_0:1:12345')).resolves.toBe('76561197960290419')
+    await expect(resolveSteamId('k', 'STEAM_0:foo:bar')).rejects.toThrow('无效的 SteamID 格式')
+
+    steamFetch.mockResolvedValueOnce(response({ response: { success: 1, steamid: '76561198012345678' } }))
+    await expect(resolveSteamId('k', 'https://steamcommunity.com/id/myvanity/')).resolves.toBe('76561198012345678')
+  })
+
+  it('成就请求去重键包含 steamId，避免不同账号串用请求', async () => {
+    steamFetch.mockResolvedValue(response({ playerstats: { gameName: 'Test', achievements: [] } }))
+    await getPlayerAchievements('k', 'steam-a', 730)
+    await getPlayerAchievements('k', 'steam-b', 730)
+    expect(schedulerMocks.schedule.mock.calls[0][0].key).toBe('achievements:steam-a:730')
+    expect(schedulerMocks.schedule.mock.calls[1][0].key).toBe('achievements:steam-b:730')
+  })
+
+  it('直连 fetch 降级遇到非 JSON 429 响应时仍触发限流暂停而非 SyntaxError', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: undefined })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('<html>Too Many Requests</html>', {
+        status: 429,
+        headers: { 'Retry-After': '0' }
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ response: { players: [] } }), { status: 200 }))
+
+    const pending = getPlayerSummaries('k', ['76561198000000000'])
+    await vi.advanceTimersByTimeAsync(1000)
+    await expect(pending).resolves.toEqual([])
+    expect(schedulerMocks.pause).toHaveBeenCalledWith('webApi', 0, true)
+    fetchMock.mockRestore()
   })
 })

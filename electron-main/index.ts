@@ -2,6 +2,15 @@ import { app, BrowserWindow, shell, ipcMain, session, net, nativeImage } from 'e
 import { join } from 'path'
 import { is } from '@electron-toolkit/utils'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import {
+  buildCommandLineProxySwitch,
+  buildSessionProxyRules,
+  isAllowedSteamFetchUrl,
+  isSafeExternalUrl,
+  isSteamHostname,
+  normalizeProxyUrl,
+  sanitizeUrlForLog
+} from './network-utils'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -29,68 +38,83 @@ function saveProxyConfig(proxyUrl: string): void {
 }
 
 // ===== 代理初始化（app.whenReady 前） =====
-const ENV_PROXY = process.env['STEAM_ANALYSIS_PROXY'] || process.env['HTTP_PROXY'] || process.env['http_proxy'] || ''
+const ENV_PROXY =
+  process.env['STEAM_ANALYSIS_PROXY'] ||
+  process.env['HTTPS_PROXY'] ||
+  process.env['https_proxy'] ||
+  process.env['HTTP_PROXY'] ||
+  process.env['http_proxy'] ||
+  ''
 const SAVED_PROXY = loadProxyConfig()
-const PROXY_URL = ENV_PROXY || SAVED_PROXY
+let currentProxyUrl = ''
+try {
+  currentProxyUrl = normalizeProxyUrl(ENV_PROXY || SAVED_PROXY)
+} catch {
+  console.warn('[INIT] 代理配置格式无效，已回退直连模式')
+  currentProxyUrl = ''
+}
 
-if (PROXY_URL) {
-  const addr = PROXY_URL.replace(/^https?:\/\//, '')
-  app.commandLine.appendSwitch('proxy-server', `http://${addr}`)
+if (currentProxyUrl) {
+  app.commandLine.appendSwitch('proxy-server', buildCommandLineProxySwitch(currentProxyUrl))
   console.log('[INIT] 代理已启用(--proxy-server)')
 } else {
   console.log('[INIT] 直连模式')
 }
 
-let currentProxyUrl = PROXY_URL
 const steamRequestControllers = new Map<string, AbortController>()
 
-// 日志只能保留请求用途，绝不能写入 Steam API Key 或账号标识。
-function sanitizeUrlForLog(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl)
-    for (const name of ['key', 'steamid', 'steamids']) {
-      if (parsed.searchParams.has(name)) parsed.searchParams.set(name, '[REDACTED]')
-    }
-    return parsed.toString().substring(0, 180)
-  } catch {
-    return rawUrl
-      .replace(/([?&](?:key|steamid|steamids)=)[^&]*/gi, '$1[REDACTED]')
-      .substring(0, 180)
+// ===== 应用图标（读取真实位图/ICO，避免 nativeImage 无法解码 SVG） =====
+function loadAppIcon(): Electron.NativeImage | undefined {
+  const candidates = [
+    join(__dirname, '../../build/icon.ico'),
+    join(__dirname, '../../src/assets/app-icon.png')
+  ]
+  for (const iconPath of candidates) {
+    if (!existsSync(iconPath)) continue
+    const img = nativeImage.createFromPath(iconPath)
+    if (!img.isEmpty()) return img
   }
+  return undefined
 }
 
-// ===== 应用图标（游戏手柄） =====
-const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="2"/><circle cx="15" cy="8" r="2"/><circle cx="8" cy="14" r="1.5"/><circle cx="12" cy="14" r="1.5"/><circle cx="16" cy="14" r="1.5"/><path d="M6.68 5h10.64a4 4 0 0 1 3.978 3.59c.695 3.01.702 4.76.702 6.41 0 2-.69 4-3 4-1.5 0-2.5-1.5-4-1.5s-2.5 1.5-4 1.5-2.5-1.5-4-1.5-1.5 1.5-3 1.5c-2.31 0-3-2-3-4 0-1.65.007-3.4.702-6.41A4 4 0 0 1 6.68 5z"/></svg>`
-const APP_ICON = nativeImage.createFromDataURL(
-  `data:image/svg+xml;base64,${Buffer.from(APP_ICON_SVG).toString('base64')}`
-)
+const APP_ICON = loadAppIcon()
 
 // ===== 窗口创建 =====
 function createWindow(): void {
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1440, height: 900,
     minWidth: 960, minHeight: 640,
     show: false, frame: false,
     titleBarStyle: 'hidden',
-    icon: APP_ICON,
+    ...(APP_ICON ? { icon: APP_ICON } : {}),
     backgroundColor: '#08111f',
     webPreferences: {
       preload: join(__dirname, '../preload/preload.js'),
       sandbox: false
     }
   })
+  mainWindow = win
 
-  mainWindow.on('ready-to-show', () => mainWindow?.show())
+  win.on('ready-to-show', () => win.show())
+  win.on('maximize', () => win.webContents.send('window:maximizeChange', true))
+  win.on('unmaximize', () => win.webContents.send('window:maximizeChange', false))
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+  })
 
-  mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+  win.webContents.setWindowOpenHandler((details) => {
+    if (isSafeExternalUrl(details.url)) {
+      void shell.openExternal(details.url)
+    } else {
+      console.warn(`[SECURITY] 已拦截非 HTTP(S) 外链: ${sanitizeUrlForLog(details.url)}`)
+    }
     return { action: 'deny' }
   })
 
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    void win.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    void win.loadFile(join(__dirname, '../renderer/index.html'))
   }
 }
 
@@ -100,12 +124,10 @@ function setupIPC(): void {
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
   ipcMain.handle('window:maximize', () => {
     if (mainWindow?.isMaximized()) { mainWindow.unmaximize() } else { mainWindow?.maximize() }
-    return mainWindow?.isMaximized()
+    return mainWindow?.isMaximized() ?? false
   })
   ipcMain.handle('window:close', () => mainWindow?.close())
-  ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized())
-  mainWindow?.on('maximize', () => mainWindow?.webContents.send('window:maximizeChange', true))
-  mainWindow?.on('unmaximize', () => mainWindow?.webContents.send('window:maximizeChange', false))
+  ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized() ?? false)
 
   // 日志
   ipcMain.handle('log', (_event, msg: string) => {
@@ -127,12 +149,12 @@ function setupIPC(): void {
 
   // 设置代理
   ipcMain.handle('proxy:set', async (_event, proxyUrl: string) => {
-    currentProxyUrl = proxyUrl
-    saveProxyConfig(proxyUrl)
+    const normalized = normalizeProxyUrl(proxyUrl)
+    currentProxyUrl = normalized
+    saveProxyConfig(normalized)
 
-    if (proxyUrl) {
-      const addr = proxyUrl.replace(/^https?:\/\//, '')
-      await session.defaultSession.setProxy({ proxyRules: `http=${addr};https=${addr}` })
+    if (normalized) {
+      await session.defaultSession.setProxy({ proxyRules: buildSessionProxyRules(normalized) })
       console.log('[PROXY] session.setProxy 已更新')
 
       // 验证代理是否生效
@@ -143,8 +165,8 @@ function setupIPC(): void {
       console.log('[PROXY] 已清除代理')
     }
 
-    mainWindow?.webContents.send('proxy:changed', proxyUrl)
-    return true
+    mainWindow?.webContents.send('proxy:changed', normalized)
+    return normalized
   })
 
   // === 核心：steam:fetch — 使用 net.fetch() 走 Chromium 网络栈 ===
@@ -160,6 +182,18 @@ function setupIPC(): void {
     retryAfter?: string
     errorCode?: string
   }> => {
+    if (!isAllowedSteamFetchUrl(url)) {
+      console.warn(`[SECURITY] 拒绝非 Steam 域名请求: ${sanitizeUrlForLog(url)}`)
+      return {
+        ok: false,
+        status: 403,
+        statusText: 'Blocked URL',
+        data: null,
+        _error: '仅允许访问 Steam 官方 HTTPS 域名',
+        errorCode: 'ERR_BLOCKED_URL'
+      }
+    }
+
     const timeoutMs = opts?.timeout || 30000
     console.log(`[FETCH] → ${sanitizeUrlForLog(url)}`)
 
@@ -177,7 +211,7 @@ function setupIPC(): void {
         headers: opts?.headers
       })
 
-      clearTimeout(timer)
+      // 保持 timeout 覆盖响应体读取，避免流传输中途无限挂起
       const text = await resp.text()
       let data: unknown = text
       try { data = JSON.parse(text) } catch { /* 非 JSON 响应 */ }
@@ -191,7 +225,6 @@ function setupIPC(): void {
         retryAfter: resp.headers.get('Retry-After') || undefined
       }
     } catch (err: any) {
-      clearTimeout(timer)
       const msg = err?.message || String(err)
       const name = err?.name || 'Error'
       console.error(`[FETCH] ✗ ${name}: ${msg}`)
@@ -248,34 +281,27 @@ function setupIPC(): void {
   })
 }
 
-// ===== SSL =====
-const STEAM_DOMAINS = [
-  'steampowered.com', 'steamstatic.com', 'steamcommunity.com',
-  'akamaihd.net', 'steamcontent.com', 'steam-chat.com',
-  'steamgames.com', 'valvesoftware.com'
-]
-
 // ===== 启动 =====
 app.whenReady().then(async () => {
-  console.log(`[INIT] 代理状态: ${PROXY_URL ? '代理模式' : '直连模式'}`)
+  console.log(`[INIT] 代理状态: ${currentProxyUrl ? '代理模式' : '直连模式'}`)
 
   // SSL 证书验证（国内 CRL/OCSP 不可达）
   session.defaultSession.setCertificateVerifyProc((request, callback) => {
-    const isSteam = STEAM_DOMAINS.some(d => request.hostname === d || request.hostname.endsWith('.' + d))
-    callback(isSteam ? 0 : -3)
+    callback(isSteamHostname(request.hostname) ? 0 : -3)
   })
 
   app.on('certificate-error', (event, _wc, url, _error, _cert, callback) => {
     try {
       const hostname = new URL(url).hostname
-      if (['steampowered','steamstatic','steamcommunity','akamaihd'].some(d => hostname.includes(d))) {
+      if (isSteamHostname(hostname)) {
         event.preventDefault(); callback(true)
       } else { callback(false) }
     } catch { callback(false) }
   })
 
-  createWindow()
+  // 先注册 IPC，再创建窗口，避免渲染进程首屏 IPC 竞态
   setupIPC()
+  createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

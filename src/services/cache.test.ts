@@ -21,8 +21,8 @@ afterEach(() => {
   openedCache = null
 })
 
-describe('Steam 缓存 v4', () => {
-  it('从 v3 升级时保留旧元数据和成就', async () => {
+describe('Steam 缓存 v5', () => {
+  it('从 v3 升级时保留旧元数据并建立按账号隔离的成就表', async () => {
     const legacy = new Dexie(DB_NAME)
     legacy.version(3).stores({ gameMeta: 'appId', achievements: 'appId' })
     await legacy.open()
@@ -31,15 +31,39 @@ describe('Steam 缓存 v4', () => {
     legacy.close()
 
     const Cache = await loadCache()
-    expect(await Cache.getCacheInfo()).toEqual({ gameMetaCount: 1, achievementCount: 1, snapshotCount: 0 })
+    expect(await Cache.getCacheInfo()).toEqual({ gameMetaCount: 1, achievementCount: 0, snapshotCount: 0 })
     await Cache.saveLibrarySnapshot({ steamId: 'mock-id', playerSummary: null, games: [] })
     expect((await Cache.getLibrarySnapshot('mock-id'))?.steamId).toBe('mock-id')
+  })
+
+  it('不同 SteamID 的成就缓存互不串扰', async () => {
+    const Cache = await loadCache()
+    await Cache.cacheAchievementsBatch('steam-a', [{
+      appId: 42,
+      data: { total: 10, unlocked: 8, achievements: [] }
+    }])
+    await Cache.cacheAchievementsBatch('steam-b', [{
+      appId: 42,
+      data: { total: 10, unlocked: 2, achievements: [] }
+    }])
+
+    const a = await Cache.getCachedAchievementsBatch('steam-a', [42])
+    const b = await Cache.getCachedAchievementsBatch('steam-b', [42])
+    const c = await Cache.getCachedAchievementsBatch('steam-c', [42])
+
+    expect(a.get(42)).toMatchObject({ status: 'fresh', data: { data: { unlocked: 8 } } })
+    expect(b.get(42)).toMatchObject({ status: 'fresh', data: { data: { unlocked: 2 } } })
+    expect(c.get(42)?.status).toBe('missing')
   })
 
   it('批量读取区分新鲜、过期、负缓存和缺失，且不删除过期项', async () => {
     const Cache = await loadCache()
     const writer = new Dexie(DB_NAME)
-    writer.version(4).stores({ gameMeta: 'appId', achievements: 'appId', librarySnapshots: 'steamId' })
+    writer.version(5).stores({
+      gameMeta: 'appId',
+      playerAchievements: '[steamId+appId], steamId',
+      librarySnapshots: 'steamId'
+    })
     await writer.open()
     const now = Date.now()
     await writer.table('gameMeta').bulkPut([
