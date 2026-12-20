@@ -50,7 +50,7 @@
 
 ![Steam Analysis 游戏库](docs/screenshots/library.png)
 
-界面依据 [Steam Analysis · 桌面端界面重设计](https://www.figma.com/design/G7BAuiZplmKTRZ2yW7r8Qb/Steam-Analysis-%C2%B7-%E6%A1%8C%E9%9D%A2%E7%AB%AF%E7%95%8C%E9%87%8D%E8%AE%BE%E8%AE%A1?node-id=5-2) 收敛，支持暗色 / 亮色双主题与 960×640 最小窗口。
+界面支持暗色 / 亮色双主题、响应式字号缩放与 960×640 最小窗口。
 
 ---
 
@@ -68,7 +68,7 @@
 
 ```bash
 # 克隆项目
-git clone <repo-url> && cd SteamAnalysis
+git clone https://github.com/HeyEmily-ovo/SteamAnalysis.git && cd SteamAnalysis
 
 # 安装依赖
 npm install
